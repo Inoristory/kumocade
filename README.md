@@ -210,6 +210,26 @@ main.js                    主进程：窗口管理、输入网关、会话权�
 
 ## 开发
 
+### 扩展：外部客户端平台
+
+`src/modules/external.js` 保留了「探测路径 → 拉起进程 → 登记实例 → 进程树回收」的托管能力。云·绝区零曾内置，v1.5.0 起移出清单，模块本身仍然可用。要把必须安装客户端的平台加回清单，在 `src/platforms.js` 里补一条 `kind: 'external'` 数据：
+
+```js
+{
+  id: 'zzz',
+  name: '云·绝区零',
+  kind: 'external',
+  exePath: '%LOCALAPPDATA%\\Programs\\miHoYo\\ZenlessZoneZeroCloud\\Zenless Zone Zero Cloud.exe',
+  exeName: 'Zenless Zone Zero Cloud.exe',
+  registryName: '云·绝区零',
+  windowTitle: '云·绝区零',
+  downloadUrl: 'https://mhyy.mihoyo.com/'
+  // name / group / accent / glyph 照常填写
+}
+```
+
+模块会依次探测安装位置（配置缓存 → 候选路径 → 注册表 `InstallLocation`），启动后登记为运行实例（带 `PC` 角标），重复点击把已有窗口切到前台，关闭时 `taskkill /PID <pid> /T /F` 连同子进程一起回收。客户端装在非默认目录时，右键卡片选「重新检测客户端位置」，或把路径写入配置文件的 `externalPaths`。
+
 ### 自检
 
 修改输入逻辑或多开逻辑后运行自动化验证：
