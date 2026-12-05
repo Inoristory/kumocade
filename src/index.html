@@ -1,0 +1,384 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta http-equiv="Content-Security-Policy"
+        content="default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: file:; script-src 'self';" />
+  <title>Kumocade · 云游戏中心</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <!-- ── 细标题栏 ── -->
+  <header class="titlebar">
+    <div class="tb-brand">
+      <svg class="tb-logo" viewBox="0 0 32 32" aria-hidden="true">
+        <g fill="currentColor">
+          <circle cx="16" cy="12.4" r="6.2" />
+          <circle cx="10.1" cy="16.2" r="4.7" />
+          <circle cx="21.9" cy="16.2" r="4.7" />
+          <rect x="5.4" y="16" width="21.2" height="4.9" rx="2.45" />
+        </g>
+        <rect x="7.4" y="24.3" width="17.2" height="1.7" rx="0.85" fill="var(--gold)" />
+      </svg>
+      <span class="tb-name">Kumocade</span>
+      <span class="tb-sep">/</span>
+      <span class="tb-sub">云游戏中心</span>
+    </div>
+
+    <div class="tb-spacer"></div>
+
+    <!-- 主题切换：独立于窗口按钮，避免误点最小化 -->
+    <button class="tb-tool theme-btn" id="theme-toggle" title="切换黑夜模式">
+      <svg class="ico-moon" viewBox="0 0 12 12">
+        <path d="M9.9 7.4A4.3 4.3 0 0 1 4.7 2.2 4.4 4.4 0 1 0 9.9 7.4Z" />
+      </svg>
+      <svg class="ico-sun" viewBox="0 0 12 12">
+        <circle cx="6" cy="6" r="2.1" />
+        <path d="M6 1v1.4M6 9.6V11M1 6h1.4M9.6 6H11M2.5 2.5l1 1M8.5 8.5l1 1M9.5 2.5l-1 1M3.5 8.5l-1 1" />
+      </svg>
+    </button>
+
+    <div class="win-controls">
+      <button class="win-btn" id="win-min" title="最小化">
+        <svg viewBox="0 0 12 12"><path d="M2 6h8" /></svg>
+      </button>
+      <button class="win-btn" id="win-max" title="最大化">
+        <svg viewBox="0 0 12 12"><rect x="2.2" y="2.2" width="7.6" height="7.6" rx="1.2" /></svg>
+      </button>
+      <button class="win-btn danger" id="win-close" title="关闭">
+        <svg viewBox="0 0 12 12"><path d="M2.6 2.6l6.8 6.8M9.4 2.6L2.6 9.4" /></svg>
+      </button>
+    </div>
+  </header>
+
+  <main class="page" id="page">
+    <!-- ── Banner ── -->
+    <section class="banner">
+      <div class="banner-pattern"></div>
+
+      <div class="banner-inner">
+        <div class="banner-main">
+          <div class="banner-kicker">CLOUD GAMING LAUNCHER</div>
+          <h1 class="banner-title">云游戏中心</h1>
+          <p class="banner-desc" id="banner-desc">五家官方云游，一个入口。快捷键、全屏、多开都已接管。</p>
+
+          <div class="banner-actions">
+            <button class="btn-ghost" id="btn-add">
+              <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" /></svg>
+              添加平台
+            </button>
+            <button class="btn-solid" id="btn-settings">
+              <svg viewBox="0 0 24 24">
+                <circle cx="12" cy="12" r="3" />
+                <path d="M12 2.8v2.2M12 19v2.2M2.8 12H5M19 12h2.2M5.5 5.5l1.6 1.6M16.9 16.9l1.6 1.6M18.5 5.5l-1.6 1.6M7.1 16.9l-1.6 1.6" />
+              </svg>
+              设置
+            </button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ── 筛选行 ── -->
+    <section class="toolbar">
+      <nav class="filter-group" id="nav"></nav>
+
+      <div class="search">
+        <svg viewBox="0 0 24 24" class="search-icon" aria-hidden="true">
+          <circle cx="11" cy="11" r="6.5" />
+          <path d="m16 16 4.4 4.4" />
+        </svg>
+        <input id="search-input" type="text" placeholder="搜索平台 / 游戏" spellcheck="false" />
+        <kbd>Ctrl K</kbd>
+      </div>
+    </section>
+
+    <!-- ── 统计条 ── -->
+    <section class="stats" id="stats"></section>
+
+    <!-- ── 正在运行 ── -->
+    <section class="running" id="running" hidden>
+      <div class="running-head">
+        <span class="run-title">正在运行</span>
+        <span class="run-count" id="run-count">0</span>
+        <span class="run-hint">多开时只有当前窗口出声</span>
+      </div>
+      <div class="running-list" id="running-list"></div>
+    </section>
+
+    <!-- ── 游戏网格 ── -->
+    <section class="content-head">
+      <h2 id="section-title">全部平台</h2>
+      <span id="section-sub"></span>
+    </section>
+
+    <section class="grid" id="grid"></section>
+
+    <div class="empty" id="empty" hidden>
+      <div class="empty-mark">
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <circle cx="11" cy="11" r="7" />
+          <path d="m16.4 16.4 4 4" />
+        </svg>
+      </div>
+      <p class="empty-title" id="empty-text">没有匹配的平台</p>
+      <p class="empty-sub" id="empty-sub">换个关键词试试，或点一下「全部」</p>
+    </div>
+  </main>
+
+  <!-- ── 设置抽屉 ── -->
+  <div class="scrim" id="scrim" hidden></div>
+
+  <aside class="drawer" id="drawer" aria-hidden="true">
+    <div class="drawer-head">
+      <h2>设置</h2>
+      <button class="icon-btn" id="drawer-close" title="关闭">
+        <svg viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12" /></svg>
+      </button>
+    </div>
+
+    <div class="drawer-body">
+      <section class="group">
+        <div class="group-title">游戏体验</div>
+
+        <label class="row">
+          <div class="row-text">
+            <span class="row-label">启动即全屏</span>
+            <span class="row-desc">进入云游戏直接铺满整块屏幕</span>
+          </div>
+          <input type="checkbox" class="switch" data-key="autoFullscreen" />
+        </label>
+
+        <label class="row">
+          <div class="row-text">
+            <span class="row-label">切走时退出全屏</span>
+            <span class="row-desc">全屏时 Alt+Tab 到别的应用，游戏自动缩回窗口；切回来再恢复全屏。关掉则一直保持全屏</span>
+          </div>
+          <input type="checkbox" class="switch" data-key="fullscreenYield" />
+        </label>
+
+        <label class="row">
+          <div class="row-text">
+            <span class="row-label">游戏时阻止息屏</span>
+            <span class="row-desc">长时间挂机不因显示器休眠中断串流</span>
+          </div>
+          <input type="checkbox" class="switch" data-key="preventSleep" />
+        </label>
+
+        <label class="row">
+          <div class="row-text">
+            <span class="row-label">允许开发者工具</span>
+            <span class="row-desc">F12 打开，用于排查黑屏 / 串流失败</span>
+          </div>
+          <input type="checkbox" class="switch" data-key="allowDevTools" />
+        </label>
+
+        <div class="row">
+          <div class="row-text">
+            <span class="row-label">开游戏后启动器</span>
+            <span class="row-desc">收进托盘最干净；最小化会留任务栏图标，好切回来</span>
+          </div>
+          <select class="field select" id="launcher-behavior">
+            <option value="hide">收进托盘</option>
+            <option value="minimize">最小化</option>
+            <option value="keep">保持显示</option>
+          </select>
+        </div>
+      </section>
+
+      <section class="group">
+        <div class="group-title">外观</div>
+
+        <div class="row">
+          <div class="row-text">
+            <span class="row-label">主题</span>
+            <span class="row-desc">暗色护眼；跟随系统会随 Windows 设置自动切换</span>
+          </div>
+          <select class="field select" id="theme-mode">
+            <option value="time">按时间自动</option>
+            <option value="light">亮色</option>
+            <option value="dark">暗色</option>
+            <option value="auto">跟随系统</option>
+          </select>
+        </div>
+      </section>
+
+      <section class="group">
+        <div class="group-title">多开</div>
+
+        <label class="row">
+          <div class="row-text">
+            <span class="row-label">非当前窗口自动静音</span>
+            <span class="row-desc">开几个游戏都不会声音叠在一起，切回来自动恢复</span>
+          </div>
+          <input type="checkbox" class="switch" data-key="muteInactive" />
+        </label>
+
+        <div class="row">
+          <div class="row-text">
+            <span class="row-label">性能模式</span>
+            <span class="row-desc">省电压到 30 帧，均衡只压后台，画质不限制</span>
+          </div>
+          <select class="field select" id="perf-mode">
+            <option value="saver">省电</option>
+            <option value="balanced">均衡</option>
+            <option value="quality">画质</option>
+          </select>
+        </div>
+
+        <div class="row">
+          <div class="row-text">
+            <span class="row-label">同时运行上限</span>
+            <span class="row-desc">每个实例都是独立进程，越多越吃内存</span>
+          </div>
+          <select class="field select" id="max-instances">
+            <option value="2">2 个</option>
+            <option value="3">3 个</option>
+            <option value="4">4 个</option>
+            <option value="6">6 个</option>
+          </select>
+        </div>
+
+        <label class="row">
+          <div class="row-text">
+            <span class="row-label">关闭时收进托盘</span>
+            <span class="row-desc">点 X 只隐藏窗口，后台串流不中断</span>
+          </div>
+          <input type="checkbox" class="switch" data-key="closeToTray" />
+        </label>
+      </section>
+
+      <details class="adv">
+        <summary>高级</summary>
+        <div class="adv-body">
+          <div class="adv-title">网络</div>
+
+          <label class="row">
+            <div class="row-text">
+              <span class="row-label">过滤虚拟网卡</span>
+              <span class="row-desc">装有 VMware / Docker / VPN 时排除内网候选，连接更快</span>
+            </div>
+            <input type="checkbox" class="switch" data-key="publicInterfaceOnly" />
+          </label>
+
+          <div class="row">
+            <div class="row-text">
+              <span class="row-label">代理</span>
+              <span class="row-desc">只影响页面加载，不作用于串流</span>
+            </div>
+            <select class="field select wide" id="proxy-mode">
+              <option value="direct">直连</option>
+              <option value="system">跟随系统</option>
+              <option value="manual">手动</option>
+            </select>
+          </div>
+
+          <div class="row column" id="proxy-row" hidden>
+            <input id="proxy-rules" class="field" type="text"
+                   placeholder="http://127.0.0.1:7890 或 socks5://127.0.0.1:1080" spellcheck="false" />
+          </div>
+
+          <div class="adv-title">渲染</div>
+
+          <label class="row">
+            <div class="row-text">
+              <span class="row-label">硬件加速</span>
+              <span class="row-desc">关闭后需重启应用，画面更稳但更吃 CPU</span>
+            </div>
+            <input type="checkbox" class="switch" data-key="hardwareAcceleration" />
+          </label>
+
+          <div class="row column">
+            <div class="row-text">
+              <span class="row-label">User-Agent</span>
+              <span class="row-desc" id="ua-hint">留空则自动伪装成 Chrome</span>
+            </div>
+            <textarea id="ua-input" class="field" rows="2" spellcheck="false"
+                      placeholder="Mozilla/5.0 (Windows NT 10.0; Win64; x64) ..."></textarea>
+          </div>
+        </div>
+      </details>
+
+      <section class="group">
+        <div class="group-title">快捷键</div>
+        <div class="keylist" id="keylist"></div>
+      </section>
+
+      <section class="group">
+        <div class="group-title">关于</div>
+        <div class="about" id="about"></div>
+        <div class="row">
+          <div class="row-text">
+            <span class="row-label">网页缓存</span>
+            <span class="row-desc" id="cache-size">正在统计…</span>
+          </div>
+          <button class="ghost-btn" id="btn-clear-cache">清理</button>
+        </div>
+        <button class="ghost-btn" id="btn-open-data">打开配置目录</button>
+      </section>
+    </div>
+  </aside>
+
+  <!-- ── 平台编辑弹窗 ── -->
+  <div class="modal-wrap" id="modal" hidden>
+    <div class="modal">
+      <div class="modal-head">
+        <h2 id="modal-title">添加自定义平台</h2>
+        <button class="icon-btn" id="modal-close" title="关闭">
+          <svg viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12" /></svg>
+        </button>
+      </div>
+
+      <div class="modal-body">
+        <label class="field-row">
+          <span>平台名称</span>
+          <input id="f-name" class="field" type="text" placeholder="例如：云·幻塔" maxlength="24" />
+        </label>
+
+        <label class="field-row">
+          <span>网址</span>
+          <input id="f-url" class="field" type="text" placeholder="https://example.com/cloud" spellcheck="false" />
+        </label>
+
+        <div class="field-row split">
+          <label>
+            <span>图标文字</span>
+            <input id="f-glyph" class="field" type="text" maxlength="2" placeholder="原" />
+          </label>
+          <label>
+            <span>主色</span>
+            <input id="f-accent" class="field color" type="color" value="#33544a" />
+          </label>
+          <label>
+            <span>副色</span>
+            <input id="f-accent2" class="field color" type="color" value="#a9552f" />
+          </label>
+        </div>
+
+        <label class="field-row">
+          <span>备注</span>
+          <input id="f-note" class="field" type="text" placeholder="一句话介绍" maxlength="40" />
+        </label>
+
+        <p class="modal-tip">提示：登录状态按平台独立保存，换平台不会互相顶号。</p>
+      </div>
+
+      <div class="modal-foot">
+        <button class="ghost-btn danger" id="f-delete" hidden>删除</button>
+        <div class="spacer"></div>
+        <button class="ghost-btn" id="f-cancel">取消</button>
+        <button class="primary-btn" id="f-save">保存</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ── 全局提示 ── -->
+  <div class="app-toast" id="app-toast"></div>
+
+  <!-- ── 卡片右键菜单 ── -->
+  <div class="ctxmenu" id="ctxmenu" hidden></div>
+
+  <script src="platforms.js"></script>
+  <script src="renderer.js"></script>
+</body>
+</html>

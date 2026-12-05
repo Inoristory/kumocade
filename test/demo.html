@@ -1,0 +1,193 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>Kumocade 调试页</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body { height: 100%; overflow: hidden; }
+  body {
+    background: radial-gradient(circle at 50% 30%, #16203a, #070910 70%);
+    color: #dfe7f5;
+    font-family: "Microsoft YaHei UI", "Segoe UI", sans-serif;
+    display: grid;
+    grid-template-rows: auto 1fr auto;
+    padding: 26px 30px 22px;
+  }
+  h1 { font-size: 20px; letter-spacing: 2px; font-weight: 600; }
+  h1 span { color: #6c8cff; }
+  .sub { font-size: 12px; color: #58627a; margin-top: 6px; }
+
+  .stage {
+    display: grid;
+    place-items: center;
+    align-content: center;
+    gap: 18px;
+  }
+  .ring {
+    width: 150px; height: 150px; border-radius: 50%;
+    background: conic-gradient(from 0deg, #6c8cff, #a06bff, #6c8cff);
+    display: grid; place-items: center;
+    animation: spin 7s linear infinite;
+    box-shadow: 0 0 80px rgba(108,140,255,.28);
+  }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .ring::before {
+    content: "DEMO";
+    width: 128px; height: 128px; border-radius: 50%;
+    background: #070910;
+    display: grid; place-items: center;
+    font-size: 22px; letter-spacing: 4px; color: #93a4c9;
+    animation: spinr 7s linear infinite;
+  }
+  @keyframes spinr { to { transform: rotate(-360deg); } }
+
+  .btns { display: flex; gap: 10px; flex-wrap: wrap; justify-content: center; }
+  button {
+    padding: 9px 18px; border-radius: 9px; cursor: pointer;
+    border: 1px solid rgba(255,255,255,.12);
+    background: rgba(255,255,255,.05);
+    color: #cfd8ea; font-size: 12px; font-family: inherit;
+    transition: .15s;
+  }
+  button:hover { background: rgba(108,140,255,.18); border-color: rgba(108,140,255,.4); color: #fff; }
+
+  .login {
+    display: flex; gap: 8px; justify-content: center; margin-top: 4px;
+  }
+  .login input {
+    width: 190px; padding: 8px 11px; border-radius: 8px;
+    background: rgba(255,255,255,.05);
+    border: 1px solid rgba(255,255,255,.1);
+    color: #fff; font-size: 12px; font-family: inherit; outline: none;
+  }
+  .login input:focus { border-color: #6c8cff; }
+
+  footer {
+    display: flex; align-items: flex-end; gap: 24px;
+  }
+  .keys { display: flex; gap: 4px; flex-wrap: wrap; max-width: 60%; }
+  .key {
+    min-width: 30px; padding: 5px 8px; border-radius: 6px;
+    background: rgba(255,255,255,.05);
+    border: 1px solid rgba(255,255,255,.08);
+    font-size: 10.5px; font-family: Consolas, monospace;
+    color: #7d89a1; text-align: center;
+    transition: .08s;
+  }
+  .key.on { background: #6c8cff; color: #fff; border-color: #6c8cff; transform: translateY(-1px); }
+
+  .log {
+    margin-left: auto; width: 340px; height: 120px; overflow: hidden;
+    font-size: 10.5px; font-family: Consolas, monospace; line-height: 1.7;
+    color: #5a6478;
+    border-left: 1px solid rgba(255,255,255,.07);
+    padding-left: 16px;
+  }
+  .log b { color: #8fa2c7; font-weight: 400; }
+</style>
+</head>
+<body>
+  <div>
+    <h1>KUMOCADE <span>DEBUG STAGE</span></h1>
+    <div class="sub">用于验证快捷键接管 / 全屏 / 指针锁定 / HUD 注入</div>
+  </div>
+
+  <div class="stage">
+    <div class="ring"></div>
+
+    <div class="login">
+      <input id="acc" type="text" placeholder="账号（测试输入法是否吃键）" />
+      <input id="pwd" type="password" placeholder="密码" />
+    </div>
+
+    <div class="btns">
+      <button id="btn-full">请求 HTML 全屏</button>
+      <button id="btn-pointer">请求鼠标锁定</button>
+      <button id="btn-kb">请求键盘锁定</button>
+      <button id="btn-clear">清空日志</button>
+    </div>
+  </div>
+
+  <footer>
+    <div class="keys" id="keys"></div>
+    <div class="log" id="log"></div>
+  </footer>
+
+<script>
+  const logEl = document.getElementById('log');
+  function log(msg) {
+    const t = new Date().toLocaleTimeString('zh-CN', { hour12: false });
+    logEl.innerHTML = `<div><b>${t}</b> ${msg}</div>` + logEl.innerHTML;
+    if (logEl.childElementCount > 8) logEl.lastElementChild.remove();
+  }
+
+  // 键盘可视化
+  const keysEl = document.getElementById('keys');
+  const shown = ['W','A','S','D','Q','E','R','F','1','2','3','4','Space','Shift','Ctrl','Esc'];
+  const map = {};
+  shown.forEach((k) => {
+    const d = document.createElement('div');
+    d.className = 'key';
+    d.textContent = k;
+    d.dataset.k = k.toLowerCase();
+    keysEl.appendChild(d);
+    map[k.toLowerCase()] = d;
+  });
+
+  window.__keys = [];
+  window.addEventListener('keydown', (e) => {
+    const k = e.key.toLowerCase();
+    if (map[k]) map[k].classList.add('on');
+    window.__keys.push({ key: e.key, ctrl: e.ctrlKey, shift: e.shiftKey, alt: e.altKey });
+    log(`keydown <b>${e.key}</b> ctrl=${e.ctrlKey} shift=${e.shiftKey} alt=${e.altKey}`);
+  });
+  window.addEventListener('keyup', (e) => {
+    const k = e.key.toLowerCase();
+    if (map[k]) map[k].classList.remove('on');
+  });
+
+  // 输入法事件：用来判断 IME 是否在吃键
+  document.getElementById('acc').addEventListener('compositionstart', () => log('IME composition 开始'));
+  document.getElementById('acc').addEventListener('compositionend', () => log('IME composition 结束'));
+
+  document.getElementById('btn-full').onclick = async () => {
+    try {
+      if (document.fullscreenElement) await document.exitFullscreen();
+      else await document.documentElement.requestFullscreen();
+      log('requestFullscreen ok');
+    } catch (e) { log('全屏失败 ' + e.message); }
+  };
+
+  document.getElementById('btn-pointer').onclick = async () => {
+    try {
+      await document.body.requestPointerLock();
+      log('pointerLock ok');
+    } catch (e) { log('pointerLock 失败 ' + e.message); }
+  };
+
+  document.getElementById('btn-kb').onclick = async () => {
+    try {
+      await document.body.requestFullscreen({ navigationUI: 'hide' });
+      if (navigator.keyboard && navigator.keyboard.lock) {
+        await navigator.keyboard.lock();
+        log('keyboard.lock ok');
+      } else {
+        log('浏览器不支持 keyboard.lock');
+      }
+    } catch (e) { log('keyboard.lock 失败 ' + e.message); }
+  };
+
+  document.getElementById('btn-clear').onclick = () => { logEl.innerHTML = ''; };
+
+  document.addEventListener('pointerlockchange', () => {
+    log('pointerlockchange → ' + (document.pointerLockElement ? '已锁定' : '已释放'));
+  });
+  document.addEventListener('fullscreenchange', () => {
+    log('fullscreenchange → ' + (document.fullscreenElement ? '全屏' : '退出'));
+  });
+
+  log('页面就绪');
+</script>
+</body>
+</html>

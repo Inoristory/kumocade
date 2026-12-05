@@ -1,0 +1,68 @@
+{
+  "name": "kumocade",
+  "productName": "Kumocade",
+  "version": "1.6.5",
+  "description": "Kumocade — 云之街机厅，为二次元云游戏打造的桌面启动器，接管浏览器快捷键、窗口级全屏、输入焦点管理",
+  "main": "main.js",
+  "author": "Kumocade",
+  "license": "MIT",
+  "scripts": {
+    "start": "electron .",
+    "dev": "electron . --dev",
+    "build": "electron-builder --win --x64",
+    "portable": "electron-builder --win portable"
+  },
+  "devDependencies": {
+    "electron": "^33.4.11",
+    "electron-builder": "^25.1.8"
+  },
+  "build": {
+    "appId": "com.kumocade.launcher",
+    "productName": "Kumocade",
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "compression": "normal",
+    "electronLanguages": [
+      "zh-CN",
+      "en-US"
+    ],
+    "files": [
+      "main.js",
+      "preload.js",
+      "game-preload.js",
+      "src/**/*",
+      "build/icon.png",
+      "build/icon-32.png",
+      "!**/*.map"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "zip",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.ico"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "shortcutName": "Kumocade 云游戏",
+      "artifactName": "Kumocade Setup ${version}.${ext}"
+    },
+    "portable": {
+      "unpackDirName": "Kumocade"
+    }
+  }
+}

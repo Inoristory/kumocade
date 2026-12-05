@@ -1,0 +1,295 @@
+'use strict';
+
+/**
+ * Kumocade 启动模块 · web
+ *
+ * 网页云游戏平台的实例宿主。一个实例 = 一个无边框 BrowserWindow：
+ *   · 独立 session 分区（persist:cp-<id>[-n]），同平台多开可以登不同账号
+ *   · 注入 game-preload.js，页面里叠一层 HUD（状态 / 静音 / 全屏 / 置顶）
+ *   · 接管浏览器快捷键，关掉后台节流与遮挡计算
+ *   · 多开时非当前窗口自动静音、按性能模式降帧
+ *
+ * 主进程只负责三件事：找平台、查实例上限、把这里返回的结果原样交回去。
+ * 依赖全部通过 ctx 注入，模块本身不感知配置存储与托盘的具体实现。
+ */
+
+const path = require('path');
+const { BrowserWindow, session, screen } = require('electron');
+
+function launch(platform, options, ctx) {
+  const settings = ctx.settings();
+  const existing = ctx.instancesOf(platform.id);
+
+  // 已经开着就切回去，除非明确要求新开一个
+  if (existing.length && !options.newInstance) {
+    const last = existing[existing.length - 1];
+    ctx.focusInstance(last);
+    return { ok: true, reused: true, winId: last.win ? last.win.id : last.id };
+  }
+
+  // 实例序号从 0 起，决定 session 分区与窗口标题后缀
+  let instanceIndex = 0;
+  if (existing.length) {
+    const used = new Set(existing.map((s) => s.instanceIndex));
+    while (used.has(instanceIndex)) instanceIndex++;
+  }
+
+  let partition;
+  if (options.sharedSession && existing.length) {
+    partition = existing[0].partition;
+  } else if (instanceIndex === 0) {
+    partition = 'persist:cp-' + platform.id;
+  } else {
+    partition = 'persist:cp-' + platform.id + '-' + (instanceIndex + 1);
+  }
+
+  const label = instanceIndex === 0 ? platform.name : platform.name + ' #' + (instanceIndex + 1);
+
+  const ses = session.fromPartition(partition);
+  ctx.hardenSession(ses);
+
+  const display = screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
+
+  const platformInfo = Buffer.from(JSON.stringify({
+    id: platform.id,
+    name: label,
+    accent: ctx.safeColor(platform.accent, '#4d7cfe'),
+    accent2: ctx.safeColor(platform.accent2, '#9d6bff'),
+    url: platform.url
+  }), 'utf8').toString('base64');
+
+  const childWebPrefs = {
+    contextIsolation: true,
+    nodeIntegration: false,
+    sandbox: false,
+    backgroundThrottling: false,
+    partition,
+    spellcheck: false,
+    preload: path.join(ctx.appRoot, 'game-preload.js'),
+    additionalArguments: ['--cp-platform=' + platformInfo, '--cp-hud=1']
+  };
+
+  const win = new BrowserWindow({
+    x: display.bounds.x,
+    y: display.bounds.y,
+    width: display.bounds.width,
+    height: display.bounds.height,
+    frame: false,
+    show: false,
+    backgroundColor: '#000000',
+    title: label,
+    icon: path.join(ctx.appRoot, 'build', 'icon.png'),
+    fullscreenable: true,
+    fullscreen: !!settings.autoFullscreen,
+    autoHideMenuBar: true,
+    webPreferences: childWebPrefs
+  });
+
+  win.setMenuBarVisibility(false);
+
+  const wc = win.webContents;
+  ctx.applyWebRTC(wc);
+  ctx.attachKeyboardShield(wc, win);
+
+  // 页面自己请求 HTML 全屏时改成窗口全屏，否则 HUD 会被浏览器全屏盖住
+  let lastFsForceAt = 0;
+  wc.on('enter-html-full-screen', () => {
+    if (win.isFullScreen()) return;
+    lastFsForceAt = Date.now();
+    win.setFullScreen(true);
+  });
+
+  // OAuth / 第三方登录弹窗：放行，但套同一套输入网关与 session
+  wc.setWindowOpenHandler(() => ({
+    action: 'allow',
+    overrideBrowserWindowOptions: {
+      frame: false,
+      width: 560,
+      height: 720,
+      backgroundColor: '#0b0d12',
+      autoHideMenuBar: true,
+      webPreferences: Object.assign({}, childWebPrefs, {
+        additionalArguments: ['--cp-platform=' + platformInfo, '--cp-hud=0']
+      })
+    }
+  }));
+
+  wc.on('did-create-window', (child) => {
+    child.setMenuBarVisibility(false);
+    ctx.attachKeyboardShield(child.webContents, child);
+  });
+
+  // 加载状态同步给 HUD
+  const sendStatus = (payload) => {
+    if (!win.isDestroyed()) wc.send('cp:status', payload);
+  };
+
+  wc.on('did-start-loading', () => sendStatus({ state: 'loading' }));
+
+  wc.on('did-stop-loading', () => {
+    sendStatus({ state: 'ready', fullscreen: win.isFullScreen() });
+  });
+
+  wc.on('did-fail-load', (e, code, desc, url, isMainFrame) => {
+    if (!isMainFrame) return;
+    if (code === -3) return; // 主动取消，不算失败
+    sendStatus({ state: 'error', code, desc, url });
+  });
+
+  wc.on('render-process-gone', (e, details) => {
+    sendStatus({ state: 'crashed', reason: details.reason });
+  });
+
+  wc.on('unresponsive', () => sendStatus({ state: 'unresponsive' }));
+
+  // 不弹 Electron 默认右键菜单，交给页面自己的逻辑
+  wc.on('context-menu', (e) => {
+    e.preventDefault();
+  });
+
+  // 云游戏页面普遍挂了 beforeunload（防刷新 / 防误关），Electron 遇到它会静默取消关闭，
+  // 表现就是「Alt+F4 和关闭按钮都没反应」。这里统一放行，退出永远以本应用为准。
+  wc.on('will-prevent-unload', (e) => {
+    e.preventDefault();
+  });
+
+  win.once('ready-to-show', () => {
+    win.show();
+    if (settings.autoFullscreen) win.setFullScreen(true);
+  });
+
+  // 帧率：开局按当前焦点状态给一次基准值
+  ctx.setWinFrameRate(win, win.isFocused());
+
+  // 多开时只有当前窗口出声，避免几路串流声音叠在一起
+  //
+  // 全屏窗口会压在其他应用上面，看着像「置顶」。但不能一见失焦就退全屏：
+  // 输入法候选框、系统通知、全屏切换动画本身都会短暂抢焦点，立刻切会来回抖。
+  // 所以做成「迟滞」：失焦后等 700ms，确实还没回来才退全屏；焦点一回来就取消待办。
+  let fullscreenSuspended = false; // 是我们为了让位才退的全屏，焦点回来要恢复
+  let fsTimer = null;              // 待执行的「退全屏」
+  let fsAnimating = false;         // 切换动画进行中，先别叠加新的切换
+  let fsUnlock = null;
+
+  function cancelFsTimer() {
+    if (fsTimer) {
+      clearTimeout(fsTimer);
+      fsTimer = null;
+    }
+  }
+
+  /** 带锁的全屏切换：动画期间不响应新的切换，并有超时兜底避免锁死 */
+  function switchFullScreen(target) {
+    if (win.isDestroyed() || fsAnimating) return false;
+    if (win.isFullScreen() === target) return false;
+    fsAnimating = true;
+    win.setFullScreen(target);
+    if (fsUnlock) clearTimeout(fsUnlock);
+    fsUnlock = setTimeout(() => {
+      fsAnimating = false;
+      fsUnlock = null;
+    }, 1000);
+    return true;
+  }
+
+  win.on('focus', () => {
+    if (settings.muteInactive) {
+      wc.setAudioMuted(false);
+      wc.send('cp:muted', false);
+    }
+    ctx.setWinFrameRate(win, true);
+    ctx.updateTrayMenu();
+    ctx.notifyRunningChanged();
+
+    // 焦点回来了，取消还没执行的退全屏
+    cancelFsTimer();
+    if (!fullscreenSuspended) return;
+    if (win.isDestroyed() || win.isFullScreen()) return;
+    if (switchFullScreen(true)) fullscreenSuspended = false;
+  });
+
+  win.on('blur', () => {
+    if (settings.muteInactive) {
+      wc.setAudioMuted(true);
+      wc.send('cp:muted', true);
+    }
+    ctx.setWinFrameRate(win, false);
+    ctx.updateTrayMenu();
+    ctx.notifyRunningChanged();
+
+    // 最小化 / 正在关闭 / 用户关掉了「切走时退出全屏」都不折腾
+    if (win.isDestroyed() || !win.isFullScreen() || win.isMinimized()) return;
+    if (settings.fullscreenYield === false) return;
+    cancelFsTimer();
+    fsTimer = setTimeout(() => {
+      fsTimer = null;
+      if (win.isDestroyed() || win.isMinimized()) return;
+      // 刚被页面自己的全屏请求顶上来，这时的失焦是过渡态，不算切走
+      if (Date.now() - lastFsForceAt < 1800) return;
+      // 700ms 后仍然没焦点，才算真的被切走了
+      if (win.isFocused() || !win.isFullScreen()) return;
+      fullscreenSuspended = true;
+      switchFullScreen(false);
+    }, 700);
+  });
+
+  win.on('enter-full-screen', () => {
+    fsAnimating = false;
+    // 已经进全屏了（用户自己按的 F11，或页面请求的），就没必要再留着「等恢复」的标记
+    fullscreenSuspended = false;
+    sendStatus({ state: 'fullscreen', value: true });
+  });
+
+  win.on('leave-full-screen', () => {
+    fsAnimating = false;
+    sendStatus({ state: 'fullscreen', value: false });
+    // 如果是我们主动让位退的，用户切回来时要恢复；
+    // 但退出全屏动画本身可能把窗口激活，所以延迟确认一次，避免又抖回去
+    if (!fullscreenSuspended) return;
+    setTimeout(() => {
+      if (win.isDestroyed() || !fullscreenSuspended || fsAnimating) return;
+      if (!win.isFocused()) return;
+      if (switchFullScreen(true)) fullscreenSuspended = false;
+    }, 450);
+  });
+
+  const record = {
+    kind: 'web',
+    win,
+    platform,
+    label,
+    partition,
+    instanceIndex,
+    startedAt: Date.now(),
+    muted: false,
+    counted: false
+  };
+
+  win.on('close', () => ctx.finalizeGameSession(record));
+
+  win.on('closed', () => {
+    // 窗口没了，挂在它身上的全屏定时器也要收掉
+    cancelFsTimer();
+    if (fsUnlock) {
+      clearTimeout(fsUnlock);
+      fsUnlock = null;
+    }
+    // destroy() 不会走 close，这里补一次结算（内部按 counted 去重）
+    ctx.finalizeGameSession(record);
+    ctx.drop(win.id);
+    ctx.onClosed();
+  });
+
+  ctx.register(record);
+
+  win.loadURL(platform.url).catch((err) => {
+    sendStatus({ state: 'error', code: -1, desc: String(err && err.message || err), url: platform.url });
+  });
+
+  ctx.hideLauncher();
+  ctx.notifyRunningChanged();
+
+  return { ok: true, winId: win.id, instanceIndex, partition };
+}
+
+module.exports = { kind: 'web', launch };
