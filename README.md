@@ -16,8 +16,6 @@
 
 **多开**：顶部「正在运行」面板实时显示每个实例，一键切回、静音、关闭。
 
-![多开](docs/screenshot-multi.png)
-
 **设置面板**：所有影响游戏手感与稳定性的开关都在这里。
 
 ![设置](docs/screenshot-settings.png)
