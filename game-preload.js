@@ -489,8 +489,13 @@ function buildHud() {
   const VOL_KEY = 'cp:volume:' + (PLATFORM.id || 'default');
   let volume = 1;
   try {
-    const saved = Number(localStorage.getItem(VOL_KEY));
-    if (Number.isFinite(saved) && saved >= 0 && saved <= 1) volume = saved;
+    // 注意：没有记录时 getItem 返回 null，而 Number(null) === 0，
+    // 直接 Number() 会让首次进入的平台音量变成 0。必须先判 null。
+    const raw = localStorage.getItem(VOL_KEY);
+    if (raw !== null) {
+      const saved = Number(raw);
+      if (Number.isFinite(saved) && saved >= 0 && saved <= 1) volume = saved;
+    }
   } catch (err) {}
 
   function syncVolumeUi() {
