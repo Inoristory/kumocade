@@ -672,7 +672,35 @@ const GUARDED_BARE_KEYS = new Set(['f11', 'f12', 'f5', 'f3', 'f7']);
  * @param {BrowserWindow} win
  * @param {{isHud?: boolean}} opts
  */
+// 指针锁定下的 ESC 要点两下才进菜单：第一下被浏览器拿去退锁，按键本身不会
+// 转发给页面。这里先自己把锁放掉，再用可信按键事件把这次 ESC 补发回页面，
+// 客户端就会当作一次正常输入处理，一下就能开菜单。
+function replayEsc(wc, win) {
+  const send = () => {
+    if (!wc || wc.isDestroyed()) return;
+    try {
+      wc.sendInputEvent({ type: 'keyDown', keyCode: 'Escape' });
+      wc.sendInputEvent({ type: 'keyUp', keyCode: 'Escape' });
+      logLine('cursor', 'esc replay');
+    } catch (e) {
+      logLine('cursor', 'esc replay failed ' + e.message);
+    }
+  };
+  wc.executeJavaScript('!!document.pointerLockElement', true).then((locked) => {
+    logLine('cursor', 'esc locked=' + locked);
+    if (locked) {
+      wc.executeJavaScript('document.exitPointerLock()', true).catch(() => {});
+      // 等退锁落地再补发，顺序反了页面照样漏掉这一下
+      setTimeout(send, 50);
+    } else {
+      send();
+    }
+  }).catch(() => send());
+}
+
 function attachKeyboardShield(wc, win, opts = {}) {
+  // 补发的 ESC 会被这个监听再捕获一次，用它放行，避免无限循环
+  let escReplay = false;
   wc.on('before-input-event', (event, input) => {
     if (input.type !== 'keyDown') return;
 
@@ -680,6 +708,23 @@ function attachKeyboardShield(wc, win, opts = {}) {
     const ctrl = input.control || input.meta;
     const shift = input.shift;
     const alt = input.alt;
+
+    // 指针锁定下的 ESC，第一次只会被浏览器拿去退锁，按键本身不会转发给页面，
+    // 于是要点两下才进得了游戏菜单。这里截下来：自己退锁，再把这次 ESC 补发
+    // 回去，浏览器认它是可信按键，一次就能直达菜单。关掉开关则保持原生两次。
+    if (lower === 'escape' && !ctrl && !alt && !shift && opts.escDirectMenu !== false) {
+      logLine('cursor', 'esc seen type=' + input.type);
+      if (escReplay) {
+        escReplay = false;
+        return;
+      }
+      event.preventDefault();
+      escReplay = true;
+      // 补发本身也会进这个监听，靠 escReplay 放行；万一补发没触发，400ms 后清掉
+      setTimeout(() => { escReplay = false; }, 400);
+      replayEsc(wc, win);
+      return;
+    }
 
     // 热路径：没有修饰键，也不是功能键 / 浏览器键 —— 游戏里的 WASD、技能键
     // 全都走这一句直接放行，不必再往下过十几个分支
@@ -992,6 +1037,12 @@ function createLauncher() {
               if (pageJs) {
                 await st.win.webContents.executeJavaScript(pageJs.slice('--shot-js='.length)).catch(() => {});
               }
+              // --cdp-esc 注入一次 ESC，走 sendInputEvent 才能进 before-input-event
+              if (process.argv.includes('--cdp-esc')) {
+                st.win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Escape' });
+                st.win.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Escape' });
+              }
+
               const ptrWaitArg = process.argv.find((a) => a.startsWith('--pointer-wait='));
               const ptrWait = ptrWaitArg ? (Number(ptrWaitArg.slice('--pointer-wait='.length)) || 900) : 900;
               await new Promise((r) => setTimeout(r, ptrWait));

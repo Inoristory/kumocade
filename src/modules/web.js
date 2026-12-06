@@ -89,7 +89,7 @@ function launch(platform, options, ctx) {
 
   const wc = win.webContents;
   ctx.applyWebRTC(wc);
-  ctx.attachKeyboardShield(wc, win);
+  ctx.attachKeyboardShield(wc, win, { escDirectMenu: settings.escDirectMenu !== false });
 
   // 页面自己请求 HTML 全屏时改成窗口全屏，否则 HUD 会被浏览器全屏盖住
   let lastFsForceAt = 0;
