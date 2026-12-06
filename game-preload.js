@@ -677,6 +677,18 @@ function installPointerLockBridge() {
     try { ipcRenderer.send('cp:pointer-lock', false, true); } catch (err) {}
   });
   report();
+
+  // 按下 Alt 就先自己把指针锁定放掉。
+  // Alt+Tab 里 Tab 那一下会被系统先吃掉，应用收不到；但 Alt 那一按能收到，
+  // 而且人手按 Alt+Tab 时 Alt 一定先落下，这里退锁就发生在窗口失焦之前。
+  // 客户端读 document.hasFocus() 区分「用户主动退出」和「被动切走」，
+  // 此刻窗口还有焦点，于是它按正常退出游玩态处理，不会给云端补一个 Esc。
+  // 顺带还能对上云游戏自己「按 Alt 唤出鼠标」的习惯：退了锁，指针就出来了。
+  window.addEventListener('keydown', (e) => {
+    if (e.key !== 'Alt' || e.repeat) return;
+    if (!document.pointerLockElement) return;
+    try { document.exitPointerLock(); } catch (err) {}
+  }, true);
 }
 
 // ── 启动 ──
