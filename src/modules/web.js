@@ -192,14 +192,19 @@ function launch(platform, options, ctx) {
     return true;
   }
 
+  // Pointer Lock 是否生效只有页面自己知道，由 preload 上报。
+  // 这个状态决定要不要裁剪：有锁时客户端走相对位移，裁剪对视角零影响；
+  // 无锁时客户端用的是绝对坐标（光标位置即视角朝向），此时裁剪会把视角钉死，
+  // 也会让客户端收不到有效的鼠标移动而卡在菜单返回的重锁流程里，所以一律不碰。
+  let pointerLocked = false;
+
   win.on('focus', () => {
     if (settings.muteInactive) {
       wc.setAudioMuted(false);
       wc.send('cp:muted', false);
     }
     ctx.setWinFrameRate(win, true);
-    // 全屏窗口重新拿回焦点时，把鼠标重新锁回画面内；游玩中则让位给 Pointer Lock
-    if (win.isFullScreen()) ctx.clipCursor(win);
+    if (win.isFullScreen() && pointerLocked) ctx.clipCursor(win);
     ctx.updateTrayMenu();
     ctx.notifyRunningChanged();
 
@@ -245,19 +250,20 @@ function launch(platform, options, ctx) {
     // 等全屏动画走完、窗口尺寸定下来再裁剪，否则锁到的是动画中的矩形
     setTimeout(() => {
       if (win.isDestroyed() || !win.isFullScreen() || !win.isFocused()) return;
+      if (!pointerLocked) return;
       ctx.clipCursor(win, true);
     }, 500);
   });
 
-  // 页面里 Pointer Lock 的开关会通过 preload 报上来。
-  // 不管锁没锁都把光标框在窗口内：
-  //   · 游玩有锁时客户端走相对位移，裁剪不影响视角，只是把光标留在屏内
-  //   · 菜单无锁时光标本来就在窗口里点，框住只是防止它滑到副屏去
-  // 这里要强制重发：Chromium 在锁定 / 解锁的瞬间会把裁剪清掉，
-  // 而窗口没变，走普通去重会以为已经锁好了，实际早被清空。
+  // 页面里 Pointer Lock 的开关会通过 preload 报上来，它决定客户端此刻用的是哪种鼠标模式：
+  //   · 锁上 = 正在游玩，客户端读相对位移，光标位置不参与计算 → 放心裁剪，视角不受影响
+  //   · 放开 = 停在菜单或暂停，客户端改用绝对坐标 → 绝不能裁剪，否则视角被钉死
+  // 锁上这一侧要强制重发（force）：Chromium 在锁定瞬间会清一次裁剪，
+  // 而窗口矩形没变，走普通去重会以为已经锁好，实际早被清空。
   wc.ipc.on('cp:pointer-lock', (event, locked, failed) => {
-    ctx.logLine('cursor', 'pointer-lock=' + !!locked + (failed ? ' (request failed)' : ''));
-    if (!win.isDestroyed() && win.isFullScreen() && win.isFocused()) {
+    pointerLocked = !!locked;
+    ctx.logLine('cursor', 'pointer-lock=' + pointerLocked + (failed ? ' (request failed)' : ''));
+    if (pointerLocked && !win.isDestroyed() && win.isFullScreen() && win.isFocused()) {
       ctx.clipCursor(win, true);
     } else {
       ctx.releaseCursor();
