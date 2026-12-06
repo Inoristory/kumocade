@@ -287,6 +287,9 @@ function launch(platform, options, ctx) {
   win.on('blur', () => {
     // 失焦立刻放开光标，别把鼠标锁在一个后台窗口上
     ctx.releaseCursor();
+    // 全屏游玩时失焦，不管怎么走的（Alt+Tab、点别的窗口），
+    // 切回来都要补一次锁定：客户端不会自己重锁。
+    if (win.isFullScreen()) refocusPending = true;
     if (settings.muteInactive) {
       wc.setAudioMuted(true);
       wc.send('cp:muted', true);
@@ -344,14 +347,19 @@ function launch(platform, options, ctx) {
   win.on('focus', () => {
     if (!refocusPending) return;
     refocusPending = false;
-    setTimeout(() => {
+    const tryLock = (attempt) => {
       if (win.isDestroyed() || !win.isFocused()) return;
       wc.executeJavaScript(
-        '(function(){ if (document.pointerLockElement) return; var el = document.body || document.documentElement; if (el) { try { el.requestPointerLock(); } catch (e) {} } })()',
+        '(function(){ if (document.pointerLockElement) return "already"; var el = document.body || document.documentElement; if (!el) return "noel"; try { el.requestPointerLock(); return "requested"; } catch (e) { return "error"; } })()',
         true
-      ).then(() => ctx.logLine('cursor', 'refocus relock'))
-        .catch(() => ctx.logLine('cursor', 'refocus failed'));
-    }, 250);
+      ).then((r) => {
+        ctx.logLine('cursor', 'refocus ' + r + ' #' + attempt);
+        if (r !== 'requested' && r !== 'already' && attempt < 3) {
+          setTimeout(() => tryLock(attempt + 1), 150);
+        }
+      }).catch(() => ctx.logLine('cursor', 'refocus failed'));
+    };
+    setTimeout(() => tryLock(0), 120);
   });
 
   wc.ipc.on('cp:focus-guard', (event, ok) => {
