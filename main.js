@@ -503,6 +503,156 @@ function setWinFrameRate(win, focused) {
   try { win.webContents.setFrameRate(fps); } catch (e) {}
 }
 
+// ────────────────────────────────────────────────────────────
+// 4.1 光标裁剪：多显示器下把鼠标锁在游戏窗口内
+//
+// Windows 的「窗口全屏」不会捕获光标，副屏用户左右一划鼠标就飘到另一块屏，
+// 游戏窗口跟着失焦。Electron 没有对应 API，只能走 Win32 的 ClipCursor。
+// 用一个常驻 PowerShell 承载 P/Invoke：冷启动约 1.7s（含 C# 编译），
+// 之后每次命令往返约 19ms，只在真正需要锁的时候才唤醒。
+// ────────────────────────────────────────────────────────────
+
+const CURSOR_SCRIPT = `
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class KcCursor {
+    [StructLayout(LayoutKind.Sequential)]
+    public struct RECT { public int Left; public int Top; public int Right; public int Bottom; }
+    [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT rect);
+    [DllImport("user32.dll")] public static extern bool ClipCursor(ref RECT rect);
+    [DllImport("user32.dll")] public static extern bool ClipCursor(IntPtr zero);
+}
+'@
+[Console]::Out.WriteLine('ready')
+while ($true) {
+  $line = [Console]::ReadLine()
+  if ($null -eq $line) { [KcCursor]::ClipCursor([IntPtr]::Zero) | Out-Null; break }
+  $line = $line.Trim()
+  if ($line -eq 'release') { [KcCursor]::ClipCursor([IntPtr]::Zero) | Out-Null }
+  elseif ($line.StartsWith('clip ')) {
+    $h = [IntPtr]::new([long]$line.Substring(5))
+    $r = New-Object KcCursor+RECT
+    # 页面刚触发时窗口可能还没完成全屏布局，矩形是空的。
+    # 空矩形交给 ClipCursor 会把光标锁死在一个点上，所以宁可重试也不要照单全收。
+    for ($i = 0; $i -lt 6; $i++) {
+      if ([KcCursor]::GetWindowRect($h, [ref]$r)) {
+        if (($r.Right - $r.Left) -gt 0 -and ($r.Bottom - $r.Top) -gt 0) {
+          [KcCursor]::ClipCursor([ref]$r) | Out-Null
+          break
+        }
+      }
+      Start-Sleep -Milliseconds 120
+    }
+  }
+}
+`;
+
+let cursorProc = null;
+let cursorReady = false;
+let cursorPending = null;
+// 当前被锁定的窗口句柄：用来去重，也用来判断退出时是否真的需要兜底释放
+let cursorLockedHwnd = null;
+
+function hwndOf(win) {
+  const buf = win.getNativeWindowHandle();
+  return buf.length === 8 ? buf.readBigUInt64LE(0).toString() : String(buf.readUInt32LE(0));
+}
+
+function ensureCursorProc() {
+  if (cursorProc) return;
+  try {
+    const encoded = Buffer.from(CURSOR_SCRIPT, 'utf16le').toString('base64');
+    cursorProc = spawn('powershell.exe',
+      ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded],
+      { windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'] });
+    cursorProc.stdout.on('data', (chunk) => {
+      if (cursorReady || !String(chunk).includes('ready')) return;
+      cursorReady = true;
+      const fn = cursorPending;
+      cursorPending = null;
+      if (fn) fn();
+    });
+    const reset = () => { cursorProc = null; cursorReady = false; cursorPending = null; };
+    cursorProc.on('exit', reset);
+    cursorProc.on('error', reset);
+    cursorProc.stdin.on('error', () => {});
+    // 兜底：ready 行没读到也别一直压着命令
+    setTimeout(() => {
+      if (cursorReady) return;
+      cursorReady = true;
+      const fn = cursorPending;
+      cursorPending = null;
+      if (fn) fn();
+    }, 4000);
+  } catch (e) {
+    logLine('cursor', '启动光标裁剪进程失败: ' + e.message);
+  }
+}
+
+function sendCursor(line) {
+  const run = () => {
+    try { if (cursorProc) cursorProc.stdin.write(line + '\n'); } catch (e) {}
+  };
+  ensureCursorProc();
+  if (cursorReady) run();
+  else cursorPending = run;
+}
+
+function clipCursorTo(win, force) {
+  if (process.platform !== 'win32' || !win || win.isDestroyed()) return;
+  try {
+    const h = hwndOf(win);
+    // 已经锁在这个窗口上就不必再发一遍（enter-full-screen 和 focus 会接连触发）。
+    // 但 Pointer Lock 进出时 Chromium 会把裁剪清掉，那种情况必须强制重发。
+    if (!force && cursorLockedHwnd === h) return;
+    cursorLockedHwnd = h;
+    logLine('cursor', 'clip ' + h + (force ? ' (force)' : ''));
+    sendCursor('clip ' + h);
+  } catch (e) {
+    logLine('cursor', 'clip 失败: ' + e.message);
+  }
+}
+
+function releaseCursorClip() {
+  if (process.platform !== 'win32') return;
+  if (cursorLockedHwnd === null) return;
+  cursorLockedHwnd = null;
+  // 进程已经没了但剪裁还挂着（比如它自己崩了），只能当场补一刀
+  if (!cursorProc) { releaseCursorSync(); return; }
+  sendCursor('release');
+}
+
+// 同步兜底释放：ClipCursor 是桌面级状态，进程被强杀时系统不会替我们复位
+function releaseCursorSync() {
+  if (process.platform !== 'win32') return;
+  try {
+    execFileSync('powershell.exe', [
+      '-NoProfile', '-NonInteractive', '-Command',
+      'Add-Type -TypeDefinition \'using System;using System.Runtime.InteropServices;public class KcRel{[DllImport("user32.dll")]public static extern bool ClipCursor(IntPtr r);}\';[KcRel]::ClipCursor([IntPtr]::Zero)|Out-Null'
+    ], { timeout: 4000, windowsHide: true, stdio: 'ignore' });
+  } catch (e) {
+    logLine('cursor', '同步释放光标失败: ' + e.message);
+  }
+}
+
+function stopCursorProc() {
+  const proc = cursorProc;
+  // 只要进程还活着就兜底释放一次：它可能存在过、发过 release，但没被真正执行
+  const needRelease = cursorLockedHwnd !== null || !!proc;
+  logLine('cursor', 'stop needRelease=' + needRelease + ' hasProc=' + !!proc + ' locked=' + cursorLockedHwnd);
+  cursorProc = null;
+  cursorReady = false;
+  cursorPending = null;
+  cursorLockedHwnd = null;
+  if (proc) {
+    // 先塞一条 release 进管道，再收进程
+    try { proc.stdin.write('release\n'); } catch (e) {}
+    try { proc.kill(); } catch (e) {}
+  }
+  // kill 是 TerminateProcess，脚本里那行 release 根本来不及跑，必须同步补释放
+  if (needRelease) releaseCursorSync();
+}
 
 // ────────────────────────────────────────────────────────────
 // 5. 输入网关：键盘 / 鼠标
@@ -522,7 +672,6 @@ const GUARDED_BARE_KEYS = new Set(['f11', 'f12', 'f5', 'f3', 'f7']);
  * @param {BrowserWindow} win
  * @param {{isHud?: boolean}} opts
  */
-
 function attachKeyboardShield(wc, win, opts = {}) {
   wc.on('before-input-event', (event, input) => {
     if (input.type !== 'keyDown') return;
@@ -531,7 +680,6 @@ function attachKeyboardShield(wc, win, opts = {}) {
     const ctrl = input.control || input.meta;
     const shift = input.shift;
     const alt = input.alt;
-
 
     // 热路径：没有修饰键，也不是功能键 / 浏览器键 —— 游戏里的 WASD、技能键
     // 全都走这一句直接放行，不必再往下过十几个分支
@@ -844,20 +992,17 @@ function createLauncher() {
               if (pageJs) {
                 await st.win.webContents.executeJavaScript(pageJs.slice('--shot-js='.length)).catch(() => {});
               }
-              // --cdp-esc 注入一次 ESC，走 sendInputEvent 才能进 before-input-event
-              if (process.argv.includes('--cdp-esc')) {
-                st.win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Escape' });
-                st.win.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Escape' });
-              }
-
               const ptrWaitArg = process.argv.find((a) => a.startsWith('--pointer-wait='));
               const ptrWait = ptrWaitArg ? (Number(ptrWaitArg.slice('--pointer-wait='.length)) || 900) : 900;
               await new Promise((r) => setTimeout(r, ptrWait));
 
-              // --blur-test 强制主窗口失焦，模拟 Alt+Tab 造成的切走
+              // --blur-test 开一个临时窗口抢焦点，模拟 Alt+Tab 造成的失焦
               if (process.argv.includes('--blur-test')) {
-                st.win.blur();
-                await new Promise((r) => setTimeout(r, 900));
+                const other = new BrowserWindow({ width: 260, height: 140, show: true, alwaysOnTop: true });
+                other.loadURL('about:blank').catch(() => {});
+                await new Promise((r) => setTimeout(r, 1600));
+                other.close();
+                await new Promise((r) => setTimeout(r, 600));
               }
               const img = await st.win.webContents.capturePage();
               fs.writeFileSync(out, img.toPNG());
@@ -1245,6 +1390,8 @@ const webCtx = {
   applyWebRTC,
   attachKeyboardShield,
   setWinFrameRate,
+  clipCursor: clipCursorTo,
+  releaseCursor: releaseCursorClip,
   logLine,
 
   register(record) {
@@ -1731,6 +1878,7 @@ if (!gotLock) {
 
   app.on('before-quit', () => {
     isQuitting = true;
+    stopCursorProc();
     for (const [, st] of gameWindows) {
       finalizeGameSession(st);
       // 外部客户端是 Kumocade 拉起来的，退出时连同子进程一起收掉，避免留下孤儿
