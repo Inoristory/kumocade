@@ -56,12 +56,6 @@ const VOLUME_HOOK = `(function () {
     } catch (e) {}
   }
 
-  var pending = null;
-  function scheduleApply() {
-    if (pending) return;
-    pending = setTimeout(function () { pending = null; applyMedia(); }, 200);
-  }
-
   window.__cpSetVolume = function (v) {
     var x = Number(v);
     if (!isFinite(x)) return;
@@ -97,11 +91,11 @@ const VOLUME_HOOK = `(function () {
 
   function boot() {
     applyMedia();
-    try {
-      new MutationObserver(scheduleApply).observe(document.documentElement, {
-        childList: true, subtree: true
-      });
-    } catch (e) {}
+    // 低频补扫 + 播放事件补刀：页面后加载进来的媒体元素也能被覆盖到。
+    // 原来用 MutationObserver 盯整棵 DOM，云游戏页（React + 公告轮播 + 弹层）
+    // 节点变更很密，回调开销会持续累积；改成定时扫描后主线程压力小得多。
+    setInterval(applyMedia, 3000);
+    document.addEventListener('play', applyMedia, true);
   }
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', boot, { once: true });

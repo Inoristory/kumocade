@@ -41,6 +41,8 @@ const drawer = $('#drawer');
 const scrim = $('#scrim');
 const modal = $('#modal');
 const appToast = $('#app-toast');
+// 当前可见卡片的索引：运行状态刷新时按 id 直接取，避免每次全量 querySelectorAll
+const cardEls = new Map();
 
 // ── 工具 ──
 function esc(str) {
@@ -210,8 +212,8 @@ function renderRunning() {
 function applyRunningState() {
   const ids = new Set(state.running.map((r) => r.platformId));
 
-  document.querySelectorAll('.card').forEach((card) => {
-    const running = ids.has(card.dataset.id);
+  cardEls.forEach((card, id) => {
+    const running = ids.has(id);
     card.classList.toggle('running', running);
 
     const launch = card.querySelector('.card-launch');
@@ -436,6 +438,7 @@ function renderGrid() {
     : `${list.length} 个云游戏入口${state.group === '全部' ? ' · 点开即玩，无需下载' : ''}`;
 
   grid.innerHTML = '';
+  cardEls.clear();
 
   if (!list.length) {
     emptyEl.hidden = false;
@@ -511,6 +514,7 @@ function renderGrid() {
     });
 
     frag.appendChild(card);
+    cardEls.set(p.id, card);
   });
 
   // 一次性插入，避免逐个 append 触发多次重排

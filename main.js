@@ -85,6 +85,13 @@ const PARTITIONS_DIR = path.join(USER_DIR, 'Partitions');
 // 保持进程存活，至少让用户能把窗口关掉重开。
 // ────────────────────────────────────────────────────────────
 
+let logWrites = 0;
+
+/**
+ * 追加写日志，只保留最近 200 条。
+ * 以前每条都整文件读 + 整文件写，一旦某个事件反复报错陷入循环，
+ * 每次都是上百 KB 的同步 IO，会把主进程拖住。
+ */
 function logLine(tag, text) {
   try {
     const d = new Date();
@@ -92,19 +99,23 @@ function logLine(tag, text) {
     const stamp = d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()) +
       ' ' + pad(d.getHours()) + ':' + pad(d.getMinutes()) + ':' + pad(d.getSeconds());
     const body = String(text == null ? '' : text).replace(/\s+/g, ' ').slice(0, 600);
-    let lines = [];
-    try {
-      if (fs.existsSync(LOG_PATH)) {
-        lines = fs.readFileSync(LOG_PATH, 'utf8').split('\n').filter(Boolean);
-      }
-    } catch (e) { lines = []; }
-    lines.push('[' + stamp + '] [' + tag + '] ' + body);
-    if (lines.length > 200) lines = lines.slice(lines.length - 200);
     fs.mkdirSync(USER_DIR, { recursive: true });
-    fs.writeFileSync(LOG_PATH, lines.join('\n') + '\n', 'utf8');
+    fs.appendFileSync(LOG_PATH, '[' + stamp + '] [' + tag + '] ' + body + '\n', 'utf8');
+    // 首次写和之后每 40 条各压一次体积
+    logWrites += 1;
+    if (logWrites === 1 || logWrites % 40 === 0) trimLog();
   } catch (e) {
     // 日志自己失败也不能把主流程带崩
   }
+}
+
+function trimLog() {
+  try {
+    const lines = fs.readFileSync(LOG_PATH, 'utf8').split('\n').filter(Boolean);
+    if (lines.length > 200) {
+      fs.writeFileSync(LOG_PATH, lines.slice(-200).join('\n') + '\n', 'utf8');
+    }
+  } catch (e) {}
 }
 
 function errText(err) {
@@ -328,7 +339,17 @@ app.commandLine.appendSwitch('force-webrtc-ip-handling-policy', 'default');
 // 关闭 Windows 上的「GPU 进程高优先级抢占」导致的音频卡顿（保守选项，可注释）
 // app.commandLine.appendSwitch('disable-gpu-process-crash-limit');
 
-nativeTheme.themeSource = 'dark';
+// 「跟随系统」必须交给 system，否则 prefers-color-scheme 会被钉死成单一值，
+// 该选项就永远不生效。time 模式没有系统信号可用，启动时按当前时段取一次，
+// 之后由渲染进程每分钟自行更新视觉。
+function initialThemeSource() {
+  const t = (config.settings && config.settings.theme) || 'time';
+  if (t === 'light' || t === 'dark') return t;
+  if (t === 'auto') return 'system';
+  const h = new Date().getHours();
+  return (h >= 6 && h < 18) ? 'light' : 'dark';
+}
+nativeTheme.themeSource = initialThemeSource();
 app.setAppUserModelId('com.kumocade.launcher');
 
 // ────────────────────────────────────────────────────────────
