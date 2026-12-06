@@ -347,29 +347,45 @@ function launch(platform, options, ctx) {
   win.on('focus', () => {
     if (!refocusPending) return;
     refocusPending = false;
-    setTimeout(() => {
+    setTimeout(async () => {
       if (win.isDestroyed() || !win.isFocused()) return;
       // 不能我们自己 requestPointerLock：客户端没监听 pointerlockchange，
       // 只有它自己发起锁定时才会把输入切到游玩模式。我们硬锁的结果是
       // 光标消失了、输入通道还关着，点什么都转发不出去。
       // 所以在画面正中补一次真实点击，让它走自己那套「点一下重新锁定」。
-      wc.executeJavaScript('!!document.pointerLockElement', true).then((locked) => {
-        if (locked) return;
-        try {
-          const dbg = wc.debugger;
-          if (!dbg.isAttached()) dbg.attach('1.3');
-          const b = win.getBounds();
-          const cx = Math.round(b.width / 2);
-          const cy = Math.round(b.height / 2);
-          (async () => {
-            await dbg.sendCommand('Input.dispatchMouseEvent', { type: 'mousePressed', x: cx, y: cy, button: 'left', clickCount: 1 });
-            await dbg.sendCommand('Input.dispatchMouseEvent', { type: 'mouseReleased', x: cx, y: cy, button: 'left', clickCount: 1 });
-            ctx.logLine('cursor', 'refocus click ' + cx + ',' + cy);
-          })().catch((e) => ctx.logLine('cursor', 'refocus click failed ' + (e && e.message)));
-        } catch (e) {
-          ctx.logLine('cursor', 'refocus attach failed ' + (e && e.message));
-        }
-      }).catch(() => {});
+      try {
+        const st = await wc.executeJavaScript(
+          '({ locked: !!document.pointerLockElement, w: document.documentElement.clientWidth, h: document.documentElement.clientHeight })',
+          true
+        );
+        if (st && st.locked) { ctx.logLine('cursor', 'refocus already locked'); return; }
+        const cx = Math.round((st && st.w || 1280) / 2);
+        const cy = Math.round((st && st.h || 720) / 2);
+        const dbg = wc.debugger;
+        if (!dbg.isAttached()) dbg.attach('1.3');
+        const click = async () => {
+          await dbg.sendCommand('Input.dispatchMouseEvent', { type: 'mousePressed', x: cx, y: cy, button: 'left', clickCount: 1 });
+          await dbg.sendCommand('Input.dispatchMouseEvent', { type: 'mouseReleased', x: cx, y: cy, button: 'left', clickCount: 1 });
+        };
+        await click();
+        ctx.logLine('cursor', 'refocus click ' + cx + ',' + cy);
+        // 有的客户端第一次点击只用来把窗口拉起来，200ms 后没锁上就再补一次
+        setTimeout(async () => {
+          try {
+            const now = await wc.executeJavaScript('!!document.pointerLockElement', true);
+            if (now) { ctx.logLine('cursor', 'refocus locked'); return; }
+            await click();
+            ctx.logLine('cursor', 'refocus click again');
+            setTimeout(() => {
+              wc.executeJavaScript('!!document.pointerLockElement', true)
+                .then((v) => ctx.logLine('cursor', 'refocus final locked=' + v))
+                .catch(() => {});
+            }, 250);
+          } catch (e) {}
+        }, 220);
+      } catch (e) {
+        ctx.logLine('cursor', 'refocus failed ' + (e && e.message));
+      }
     }, 120);
   });
 
