@@ -193,9 +193,9 @@ function launch(platform, options, ctx) {
   }
 
   // Pointer Lock 是否生效只有页面自己知道，由 preload 上报。
-  // 这个状态决定要不要裁剪：有锁时客户端走相对位移，裁剪对视角零影响；
-  // 无锁时客户端用的是绝对坐标（光标位置即视角朝向），此时裁剪会把视角钉死，
-  // 也会让客户端收不到有效的鼠标移动而卡在菜单返回的重锁流程里，所以一律不碰。
+  // 它只用来判断"什么时候该把光标归中"，不再作为要不要裁剪的条件：
+  // 用户要求菜单状态也把光标框在窗口内，因为无锁时光标是可见的，
+  // 一旦滑到副屏，菜单就点不到了，比视角卡一下更烦人。
   let pointerLocked = false;
 
   win.on('focus', () => {
@@ -204,7 +204,7 @@ function launch(platform, options, ctx) {
       wc.send('cp:muted', false);
     }
     ctx.setWinFrameRate(win, true);
-    if (win.isFullScreen() && pointerLocked) ctx.clipCursor(win);
+    if (win.isFullScreen()) ctx.clipCursor(win);
     ctx.updateTrayMenu();
     ctx.notifyRunningChanged();
 
@@ -250,29 +250,27 @@ function launch(platform, options, ctx) {
     // 等全屏动画走完、窗口尺寸定下来再裁剪，否则锁到的是动画中的矩形
     setTimeout(() => {
       if (win.isDestroyed() || !win.isFullScreen() || !win.isFocused()) return;
-      if (!pointerLocked) return;
       ctx.clipCursor(win, true);
     }, 500);
   });
 
-  // 页面里 Pointer Lock 的开关会通过 preload 报上来，它决定客户端此刻用的是哪种鼠标模式：
-  //   · 锁上 = 正在游玩，客户端读相对位移，光标位置不参与计算 → 放心裁剪，视角不受影响
-  //   · 放开 = 停在菜单或暂停，客户端改用绝对坐标 → 绝不能裁剪，否则视角被钉死
-  // 锁上这一侧要强制重发（force）：Chromium 在锁定瞬间会清一次裁剪，
+  // 页面里 Pointer Lock 的开关会通过 preload 报上来。
+  // 现在两条分支都裁剪（菜单态也要把光标框住），区别只在唤出时刻：
+  // 锁掉的那一瞬间把光标送回画面正中，其余时候维持现状。
+  // 无锁这一侧仍然要强制重发（force）：Chromium 在锁定 / 解锁时会清一次裁剪，
   // 而窗口矩形没变，走普通去重会以为已经锁好，实际早被清空。
   wc.ipc.on('cp:pointer-lock', (event, locked, failed) => {
     const was = pointerLocked;
     pointerLocked = !!locked;
     ctx.logLine('cursor', 'pointer-lock=' + pointerLocked + (failed ? ' (request failed)' : ''));
-    if (pointerLocked && !win.isDestroyed() && win.isFullScreen() && win.isFocused()) {
+    if (!win.isDestroyed() && win.isFullScreen() && win.isFocused()) {
       ctx.clipCursor(win, true);
-    } else {
-      ctx.releaseCursor();
       // 从锁定回到自由（打开菜单、暂停、切场景）时把光标送回画面正中。
       // 锁定时光标是隐藏的，物理位置一直停在上一次落点，直接放出来会出现在画面某个角落，
-      // 跟原生游戏的手感差很远。先 release 再 center，顺序不能倒：
-      // 裁剪还在的话光标会被框在旧矩形里，居中指令落不到想要的位置。
-      if (was && !pointerLocked && !win.isDestroyed() && win.isFocused()) ctx.centerCursor(win);
+      // 跟原生游戏的手感差很远。放在 clip 之后是为了让光标落在裁剪矩形之内。
+      if (was && !pointerLocked) ctx.centerCursor(win);
+    } else {
+      ctx.releaseCursor();
     }
   });
 
