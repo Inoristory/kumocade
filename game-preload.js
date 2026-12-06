@@ -666,23 +666,9 @@ function installMouseGuard() {
   window.addEventListener('auxclick', blockSide, true);
 }
 
-// ── 光标锁定状态：告诉主进程页面当前是否握着 Pointer Lock ──
-// 游玩时平台自己锁鼠标，主进程不插手；一进菜单平台就释放，这时需要它补位把光标框住。
-function installPointerLockBridge() {
-  const report = () => {
-    try { ipcRenderer.send('cp:pointer-lock', !!document.pointerLockElement); } catch (err) {}
-  };
-  document.addEventListener('pointerlockchange', report);
-  document.addEventListener('pointerlockerror', () => {
-    try { ipcRenderer.send('cp:pointer-lock', false, true); } catch (err) {}
-  });
-  report();
-}
-
 // ── 启动 ──
 function boot() {
   installMouseGuard();
-  installPointerLockBridge();
   if (HUD_ENABLED) {
     try {
       buildHud();
