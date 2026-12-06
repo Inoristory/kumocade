@@ -192,9 +192,8 @@ function launch(platform, options, ctx) {
     return true;
   }
 
-  // 平台游玩时会用 Pointer Lock 自己接管鼠标，那时 Chromium 已经在管剪裁，
-  // 我们再插手只会打架；只有它放开了（打开菜单、切到设置页），才由我们补位。
-  let pointerLocked = false;
+  // 平台游玩时会用 Pointer Lock 接管鼠标，但它只捕获事件、隐藏光标，
+  // 并不会限制光标的物理位置，所以裁剪始终由我们负责（见下面的 cp:pointer-lock）。
 
   win.on('focus', () => {
     if (settings.muteInactive) {
@@ -202,7 +201,7 @@ function launch(platform, options, ctx) {
       wc.send('cp:muted', false);
     }
     ctx.setWinFrameRate(win, true);
-    // 全屏窗口重新拿回焦点时，把鼠标重新锁回画面内；游玩中则让位给 Pointer Lock
+    // 全屏窗口重新拿回焦点时，把鼠标锁回画面内
     if (win.isFullScreen()) ctx.clipCursor(win);
     ctx.updateTrayMenu();
     ctx.notifyRunningChanged();
@@ -260,8 +259,7 @@ function launch(platform, options, ctx) {
   // 这里要强制重发：Chromium 在锁定 / 解锁的瞬间会把裁剪清掉，
   // 而窗口没变，走普通去重会以为已经锁好了，实际早被清空。
   wc.ipc.on('cp:pointer-lock', (event, locked, failed) => {
-    pointerLocked = !!locked;
-    ctx.logLine('cursor', 'pointer-lock=' + pointerLocked + (failed ? ' (request failed)' : ''));
+    ctx.logLine('cursor', 'pointer-lock=' + !!locked + (failed ? ' (request failed)' : ''));
     if (!win.isDestroyed() && win.isFullScreen() && win.isFocused()) {
       ctx.clipCursor(win, true);
     } else {
