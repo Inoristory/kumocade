@@ -667,7 +667,8 @@ function installMouseGuard() {
 }
 
 // ── 光标锁定状态：告诉主进程页面当前是否握着 Pointer Lock ──
-// 游玩时平台自己锁鼠标，主进程不插手；一进菜单平台就释放，这时需要它补位把光标框住。
+// 主进程用它判断"什么时候该把光标归中"：游玩时光标是隐藏的，
+// 一旦解锁（开菜单 / 暂停）就要把它送回画面中心，而不是留在上次落点。
 function installPointerLockBridge() {
   const report = () => {
     try { ipcRenderer.send('cp:pointer-lock', !!document.pointerLockElement); } catch (err) {}

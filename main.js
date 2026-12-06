@@ -560,13 +560,22 @@ while ($true) {
 
 let cursorProc = null;
 let cursorReady = false;
-let cursorPending = null;
+// 进程冷启动期间的待发命令。这里必须是队列：一次全屏切换会连着产生
+// clip（focus）、clip(force)（全屏动画结束）、center（解锁归中）等好几条命令，
+// 只存最后一条的话前面的 clip 会被覆盖，窗口就出现"居中生效但没框住"的状态。
+let cursorQueue = [];
 // 当前被锁定的窗口句柄：用来去重，也用来判断退出时是否真的需要兜底释放
 let cursorLockedHwnd = null;
 
 function hwndOf(win) {
   const buf = win.getNativeWindowHandle();
   return buf.length === 8 ? buf.readBigUInt64LE(0).toString() : String(buf.readUInt32LE(0));
+}
+
+function flushCursorQueue() {
+  const q = cursorQueue;
+  cursorQueue = [];
+  for (const fn of q) fn();
 }
 
 function ensureCursorProc() {
@@ -579,11 +588,9 @@ function ensureCursorProc() {
     cursorProc.stdout.on('data', (chunk) => {
       if (cursorReady || !String(chunk).includes('ready')) return;
       cursorReady = true;
-      const fn = cursorPending;
-      cursorPending = null;
-      if (fn) fn();
+      flushCursorQueue();
     });
-    const reset = () => { cursorProc = null; cursorReady = false; cursorPending = null; };
+    const reset = () => { cursorProc = null; cursorReady = false; cursorQueue = []; };
     cursorProc.on('exit', reset);
     cursorProc.on('error', reset);
     cursorProc.stdin.on('error', () => {});
@@ -591,9 +598,7 @@ function ensureCursorProc() {
     setTimeout(() => {
       if (cursorReady) return;
       cursorReady = true;
-      const fn = cursorPending;
-      cursorPending = null;
-      if (fn) fn();
+      flushCursorQueue();
     }, 4000);
   } catch (e) {
     logLine('cursor', '启动光标裁剪进程失败: ' + e.message);
@@ -606,7 +611,7 @@ function sendCursor(line) {
   };
   ensureCursorProc();
   if (cursorReady) run();
-  else cursorPending = run;
+  else cursorQueue.push(run);
 }
 
 function clipCursorTo(win, force) {
@@ -637,8 +642,18 @@ function centerCursor(win) {
   }
 }
 
-function releaseCursorClip() {  if (process.platform !== 'win32') return;
+function releaseCursorClip(win) {
+  if (process.platform !== 'win32') return;
   if (cursorLockedHwnd === null) return;
+  // 只有当前被裁剪的就是这个窗口时才动手。
+  // 多开两路云游戏时，A 失焦和 B 聚焦几乎同时发生：如果 B 已经接手裁剪，
+  // A 的 blur 再无条件 release 一次，就会把 B 刚装好的框一起撤掉，
+  // 表现是切到另一个游戏后鼠标又能够跑出窗口。
+  if (win && !win.isDestroyed()) {
+    try {
+      if (cursorLockedHwnd !== hwndOf(win)) return;
+    } catch (e) {}
+  }
   cursorLockedHwnd = null;
   // 进程已经没了但剪裁还挂着（比如它自己崩了），只能当场补一刀
   if (!cursorProc) { releaseCursorSync(); return; }
@@ -660,12 +675,14 @@ function releaseCursorSync() {
 
 function stopCursorProc() {
   const proc = cursorProc;
-  // 只要进程还活着就兜底释放一次：它可能存在过、发过 release，但没被真正执行
-  const needRelease = cursorLockedHwnd !== null || !!proc;
+  // 只有真的裁剪过才需要同步兜底。
+  // 进程活着不等于锁着：打开过全屏窗口但一直没拿到焦点时进程起来了却没发过 clip，
+  // 这种退出没必要再冷启动一个 PowerShell 去解锁，白白拖慢退出。
+  const needRelease = cursorLockedHwnd !== null;
   logLine('cursor', 'stop needRelease=' + needRelease + ' hasProc=' + !!proc + ' locked=' + cursorLockedHwnd);
   cursorProc = null;
   cursorReady = false;
-  cursorPending = null;
+  cursorQueue = [];
   cursorLockedHwnd = null;
   if (proc) {
     // 先塞一条 release 进管道，再收进程
@@ -692,9 +709,8 @@ const GUARDED_BARE_KEYS = new Set(['f11', 'f12', 'f5', 'f3', 'f7']);
  * 给一个 webContents 装上输入网关
  * @param {Electron.WebContents} wc
  * @param {BrowserWindow} win
- * @param {{isHud?: boolean}} opts
  */
-function attachKeyboardShield(wc, win, opts = {}) {
+function attachKeyboardShield(wc, win) {
   wc.on('before-input-event', (event, input) => {
     if (input.type !== 'keyDown') return;
 
@@ -1252,7 +1268,8 @@ function focusInstance(st) {
 }
 
 /** 统一关闭一个实例，两种类型都走这里 */
-function shutdownSession(st) {  if (!st) return false;
+function shutdownSession(st) {
+  if (!st) return false;
   if (st.kind === 'external') {
     externalModule.close(st, externalCtx);
     return true;
