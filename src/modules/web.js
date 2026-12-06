@@ -315,6 +315,15 @@ function launch(platform, options, ctx) {
     ctx.logLine('cursor', 'focus-guard=' + (ok ? 'installed' : 'failed'));
   });
 
+  // Alt 按下、指针锁定刚放掉的那一小段空窗里，指针是自由的，
+  // 不失焦也不会自己回到窗口内，很容易溜到副屏。这里立刻把范围框住，
+  // 等真正切走时由 win.on('blur') 释放。
+  wc.ipc.on('cp:alt-lock', () => {
+    if (win.isDestroyed() || !win.isFullScreen()) return;
+    ctx.logLine('cursor', 'alt-lock clip');
+    ctx.clipCursor(win);
+  });
+
   wc.ipc.on('cp:probe', (event, msg) => {
     ctx.logLine('probe', String(msg));
   });

@@ -10,6 +10,14 @@
 
 const { ipcRenderer, webFrame } = require('electron');
 
+// 给主世界留一个回传通道，诊断用：主世界拿不到 ipcRenderer
+try {
+  const { contextBridge } = require('electron');
+  contextBridge.exposeInMainWorld('__kumoProbe', {
+    report: (msg) => { try { ipcRenderer.send('cp:probe', String(msg).slice(0, 400)); } catch (err) {} }
+  });
+} catch (err) {}
+
 // ── 解析主进程传进来的平台信息 ──
 function parsePlatformArg() {
   const arg = process.argv.find((a) => a.startsWith('--cp-platform='));
@@ -684,43 +692,15 @@ function installPointerLockBridge() {
   // 客户端读 document.hasFocus() 区分「用户主动退出」和「被动切走」，
   // 此刻窗口还有焦点，于是它按正常退出游玩态处理，不会给云端补一个 Esc。
   // 顺带还能对上云游戏自己「按 Alt 唤出鼠标」的习惯：退了锁，指针就出来了。
+  //
+  // 但退锁到窗口真正切走之间还有一小段空窗，指针自由了就能溜到副屏去，
+  // 所以同一时刻让主进程把光标框回窗口，等切走时再由 blur 释放。
   window.addEventListener('keydown', (e) => {
     if (e.key !== 'Alt' || e.repeat) return;
     if (!document.pointerLockElement) return;
+    try { ipcRenderer.send('cp:alt-lock'); } catch (err) {}
     try { document.exitPointerLock(); } catch (err) {}
   }, true);
-
-  installFocusGuard();
-}
-
-// exitPointerLock 是异步落地的，手快时 Alt 和 Tab 挨得太近，窗口可能先失焦。
-// 那样客户端读到的还是 hasFocus() === false，照样补 Esc。
-// 所以在 Alt 之后的一小段时间里，把主世界的 hasFocus() 稳定成 true：
-// 无论客户端在哪个时刻读，看到的都是「用户自己要退出」，而不是「被切走」。
-// 时间窗之外一律走原生实现，不改变页面任何既有行为。
-function installFocusGuard() {
-  const src = `(() => {
-    let until = 0;
-    window.addEventListener('keydown', (e) => {
-      if (e.key === 'Alt' && !e.repeat) until = Date.now() + 1500;
-    }, true);
-    const orig = Document.prototype.hasFocus;
-    Document.prototype.hasFocus = function () {
-      if (Date.now() < until) return true;
-      return orig.call(this);
-    };
-    return true;
-  })()`;
-  try {
-    const { webFrame } = require('electron');
-    webFrame.executeJavaScript(src).then(() => {
-      try { ipcRenderer.send('cp:focus-guard', true); } catch (err) {}
-    }).catch(() => {
-      try { ipcRenderer.send('cp:focus-guard', false); } catch (err) {}
-    });
-  } catch (err) {
-    try { ipcRenderer.send('cp:focus-guard', false); } catch (e2) {}
-  }
 }
 
 // ── 启动 ──
