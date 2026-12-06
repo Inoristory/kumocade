@@ -599,13 +599,15 @@ function sendCursor(line) {
   else cursorPending = run;
 }
 
-function clipCursorTo(win) {
+function clipCursorTo(win, force) {
   if (process.platform !== 'win32' || !win || win.isDestroyed()) return;
   try {
     const h = hwndOf(win);
-    // 已经锁在这个窗口上就不必再发一遍（enter-full-screen 和 focus 会接连触发）
-    if (cursorLockedHwnd === h) return;
+    // 已经锁在这个窗口上就不必再发一遍（enter-full-screen 和 focus 会接连触发）。
+    // 但 Pointer Lock 进出时 Chromium 会把裁剪清掉，那种情况必须强制重发。
+    if (!force && cursorLockedHwnd === h) return;
     cursorLockedHwnd = h;
+    logLine('cursor', 'clip ' + h + (force ? ' (force)' : ''));
     sendCursor('clip ' + h);
   } catch (e) {
     logLine('cursor', 'clip 失败: ' + e.message);
