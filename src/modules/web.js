@@ -266,6 +266,10 @@ function launch(platform, options, ctx) {
     }
   });
 
+  wc.ipc.on('cp:focus-guard', (event, ok) => {
+    ctx.logLine('cursor', 'focus-guard=' + (ok ? 'installed' : 'failed'));
+  });
+
   win.on('leave-full-screen', () => {
     fsAnimating = false;
     ctx.releaseCursor();

@@ -689,6 +689,38 @@ function installPointerLockBridge() {
     if (!document.pointerLockElement) return;
     try { document.exitPointerLock(); } catch (err) {}
   }, true);
+
+  installFocusGuard();
+}
+
+// exitPointerLock 是异步落地的，手快时 Alt 和 Tab 挨得太近，窗口可能先失焦。
+// 那样客户端读到的还是 hasFocus() === false，照样补 Esc。
+// 所以在 Alt 之后的一小段时间里，把主世界的 hasFocus() 稳定成 true：
+// 无论客户端在哪个时刻读，看到的都是「用户自己要退出」，而不是「被切走」。
+// 时间窗之外一律走原生实现，不改变页面任何既有行为。
+function installFocusGuard() {
+  const src = `(() => {
+    let until = 0;
+    window.addEventListener('keydown', (e) => {
+      if (e.key === 'Alt' && !e.repeat) until = Date.now() + 1500;
+    }, true);
+    const orig = Document.prototype.hasFocus;
+    Document.prototype.hasFocus = function () {
+      if (Date.now() < until) return true;
+      return orig.call(this);
+    };
+    return true;
+  })()`;
+  try {
+    const { webFrame } = require('electron');
+    webFrame.executeJavaScript(src).then(() => {
+      try { ipcRenderer.send('cp:focus-guard', true); } catch (err) {}
+    }).catch(() => {
+      try { ipcRenderer.send('cp:focus-guard', false); } catch (err) {}
+    });
+  } catch (err) {
+    try { ipcRenderer.send('cp:focus-guard', false); } catch (e2) {}
+  }
 }
 
 // ── 启动 ──
