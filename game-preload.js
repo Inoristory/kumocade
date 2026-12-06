@@ -668,14 +668,37 @@ function installMouseGuard() {
 
 // ── 光标锁定状态：告诉主进程页面当前是否握着 Pointer Lock ──
 // 游玩时平台自己锁鼠标，主进程不插手；一进菜单平台就释放，这时需要它补位把光标框住。
+//
+// 另外补一件「原生手感」的事：窗口一失焦，Chromium 必然把 Pointer Lock 放掉，
+// 云游戏客户端会把这当成「玩家按了 Esc」，于是游戏停在菜单里。等用户把鼠标点回
+// 画面时，如果这个页面本来就在游玩态，就顺手替它把锁定要回来，省掉手动那一下。
 function installPointerLockBridge() {
+  let wantPointerLock = false;  // 这个页面成功锁过，说明它是个需要捕获鼠标的游玩界面
+
   const report = () => {
     try { ipcRenderer.send('cp:pointer-lock', !!document.pointerLockElement); } catch (err) {}
   };
-  document.addEventListener('pointerlockchange', report);
+
+  document.addEventListener('pointerlockchange', () => {
+    if (document.pointerLockElement) wantPointerLock = true;
+    report();
+  });
   document.addEventListener('pointerlockerror', () => {
     try { ipcRenderer.send('cp:pointer-lock', false, true); } catch (err) {}
   });
+
+  // 用双击而不是单击来接管：云游戏的菜单也是画在 canvas 里的，
+  // DOM 判断不出「这个点是按钮还是画面」，单击接管会把菜单里的正常操作全抢走。
+  // 双击语义明确（想回到画面），误触概率也低得多。
+  window.addEventListener('dblclick', () => {
+    if (!wantPointerLock || document.pointerLockElement) return;
+    if (!document.fullscreenElement) return;
+    try {
+      const pending = document.body.requestPointerLock();
+      if (pending && pending.catch) pending.catch(() => {});
+    } catch (err) {}
+  }, true);
+
   report();
 }
 
