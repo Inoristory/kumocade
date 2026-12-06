@@ -198,6 +198,8 @@ function launch(platform, options, ctx) {
       wc.send('cp:muted', false);
     }
     ctx.setWinFrameRate(win, true);
+    // 全屏窗口重新拿回焦点时，把鼠标重新锁回画面内
+    if (win.isFullScreen()) ctx.clipCursor(win);
     ctx.updateTrayMenu();
     ctx.notifyRunningChanged();
 
@@ -209,6 +211,8 @@ function launch(platform, options, ctx) {
   });
 
   win.on('blur', () => {
+    // 失焦立刻放开光标，别把鼠标锁在一个后台窗口上
+    ctx.releaseCursor();
     if (settings.muteInactive) {
       wc.setAudioMuted(true);
       wc.send('cp:muted', true);
@@ -238,10 +242,16 @@ function launch(platform, options, ctx) {
     // 已经进全屏了（用户自己按的 F11，或页面请求的），就没必要再留着「等恢复」的标记
     fullscreenSuspended = false;
     sendStatus({ state: 'fullscreen', value: true });
+    // 等全屏动画走完、窗口尺寸定下来再裁剪，否则锁到的是动画中的矩形
+    setTimeout(() => {
+      if (win.isDestroyed() || !win.isFullScreen() || !win.isFocused()) return;
+      ctx.clipCursor(win);
+    }, 320);
   });
 
   win.on('leave-full-screen', () => {
     fsAnimating = false;
+    ctx.releaseCursor();
     sendStatus({ state: 'fullscreen', value: false });
     // 如果是我们主动让位退的，用户切回来时要恢复；
     // 但退出全屏动画本身可能把窗口激活，所以延迟确认一次，避免又抖回去
@@ -268,6 +278,7 @@ function launch(platform, options, ctx) {
   win.on('close', () => ctx.finalizeGameSession(record));
 
   win.on('closed', () => {
+    ctx.releaseCursor();
     // 窗口没了，挂在它身上的全屏定时器也要收掉
     cancelFsTimer();
     if (fsUnlock) {
