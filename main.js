@@ -783,10 +783,20 @@ function createLauncher() {
                 st.win.setFullScreen(false);
                 await new Promise((r) => setTimeout(r, 1400));
               }
-              // 唤醒 HUD 后再截图，便于调试
-              st.win.webContents.send('cp:hud-ping', {});
-              st.win.webContents.send('cp:toast', { text: '截图模式 · 控制条已唤醒' });
-              await new Promise((r) => setTimeout(r, 600));
+              // 唤醒 HUD 后再截图，便于调试；--no-hud-ping 用于测试热区行为
+              if (!process.argv.includes('--no-hud-ping')) {
+                st.win.webContents.send('cp:hud-ping', {});
+                st.win.webContents.send('cp:toast', { text: '截图模式 · 控制条已唤醒' });
+              }
+              // --pointer=x,y 把虚拟指针挪到指定位置，用来验证顶部热区命中范围
+              const ptrArg = process.argv.find((a) => a.startsWith('--pointer='));
+              if (ptrArg) {
+                const [mx, my] = ptrArg.slice('--pointer='.length).split(',').map(Number);
+                st.win.webContents.sendInputEvent({ type: 'mouseMove', x: mx, y: my });
+              }
+              const ptrWaitArg = process.argv.find((a) => a.startsWith('--pointer-wait='));
+              const ptrWait = ptrWaitArg ? (Number(ptrWaitArg.slice('--pointer-wait='.length)) || 900) : 900;
+              await new Promise((r) => setTimeout(r, ptrWait));
               const img = await st.win.webContents.capturePage();
               fs.writeFileSync(out, img.toPNG());
             }

@@ -160,8 +160,12 @@ function buildHud() {
       --accent2: ${ACCENT2};
     }
 
-    /* 顶部热区：鼠标碰到屏幕最上沿就唤出控制条 */
-    .hot { position: absolute; top: 0; left: 0; right: 0; height: 12px; pointer-events: auto; -webkit-app-region: no-drag; }
+    /* 顶部中间热区：只认屏幕最上沿中段，避免整条顶边都被当成唤出入口 */
+    .hot {
+      position: absolute; top: 0; left: 50%; transform: translateX(-50%);
+      width: min(480px, 70vw); height: 10px;
+      pointer-events: auto; -webkit-app-region: no-drag;
+    }
 
     /* 窗口模式：补一条真正的标题栏，否则无边框窗口没法拖动 */
     .winbar {
@@ -175,7 +179,7 @@ function buildHud() {
       pointer-events: auto;
     }
     .root.windowed .winbar { display: flex; }
-    .root.windowed .hot { top: 28px; height: 10px; }
+    .root.windowed .hot { top: 28px; height: 8px; }
 
     .wb-dot {
       width: 6px; height: 6px; border-radius: 50%;
@@ -435,21 +439,34 @@ function buildHud() {
 
   // ── 控制条显隐 ──
   let hideTimer = null;
+  let barHover = false;
 
-  function showBar(ms = 4000) {
+  function showBar(ms = 3000) {
     bar.classList.add('visible');
     clearTimeout(hideTimer);
-    if (ms > 0) hideTimer = setTimeout(() => bar.classList.remove('visible'), ms);
+    // 鼠标正悬在控制条上就不设超时，让它一直待着
+    if (barHover) return;
+    // 必须有兜底超时：ms <= 0 时会退化成「永不隐藏」，
+    // 鼠标从顶部划过去一次，控制条就再也收不回来了
+    hideTimer = setTimeout(hideBar, ms > 0 ? ms : 2400);
   }
 
   function hideBar() {
     bar.classList.remove('visible');
     clearTimeout(hideTimer);
+    hideTimer = null;
   }
 
-  hot.addEventListener('mouseenter', () => showBar(0));
-  bar.addEventListener('mouseenter', () => { clearTimeout(hideTimer); });
-  bar.addEventListener('mouseleave', () => { hideTimer = setTimeout(() => bar.classList.remove('visible'), 900); });
+  hot.addEventListener('mouseenter', () => showBar(2400));
+  bar.addEventListener('mouseenter', () => {
+    barHover = true;
+    clearTimeout(hideTimer);
+  });
+  bar.addEventListener('mouseleave', () => {
+    barHover = false;
+    clearTimeout(hideTimer);
+    hideTimer = setTimeout(hideBar, 900);
+  });
 
   // ── Toast ──
   let toastTimer = null;
@@ -508,7 +525,7 @@ function buildHud() {
       e.preventDefault();
       e.stopPropagation();
       volWrap.classList.toggle('open');
-      showBar(0);
+      showBar(2400);
     });
     // 点控制条其它地方时把音量条收起来
     bar.addEventListener('click', (e) => {
