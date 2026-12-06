@@ -533,11 +533,16 @@ while ($true) {
   elseif ($line.StartsWith('clip ')) {
     $h = [IntPtr]::new([long]$line.Substring(5))
     $r = New-Object KcCursor+RECT
-    if ([KcCursor]::GetWindowRect($h, [ref]$r)) {
-      # 窗口还没完成全屏布局时矩形可能是空的，这时裁剪会把光标锁死在一个点上
-      if (($r.Right - $r.Left) -gt 0 -and ($r.Bottom - $r.Top) -gt 0) {
-        [KcCursor]::ClipCursor([ref]$r) | Out-Null
+    # 页面刚触发时窗口可能还没完成全屏布局，矩形是空的。
+    # 空矩形交给 ClipCursor 会把光标锁死在一个点上，所以宁可重试也不要照单全收。
+    for ($i = 0; $i -lt 6; $i++) {
+      if ([KcCursor]::GetWindowRect($h, [ref]$r)) {
+        if (($r.Right - $r.Left) -gt 0 -and ($r.Bottom - $r.Top) -gt 0) {
+          [KcCursor]::ClipCursor([ref]$r) | Out-Null
+          break
+        }
       }
+      Start-Sleep -Milliseconds 120
     }
   }
 }
@@ -927,6 +932,12 @@ function createLauncher() {
               if (process.argv.includes('--windowed')) {
                 st.win.setFullScreen(false);
                 await new Promise((r) => setTimeout(r, 1400));
+              }
+              // --focus 强制把窗口提到前台，测试全屏裁剪时保证 isFocused() 为真
+              if (process.argv.includes('--focus') && !st.win.isDestroyed()) {
+                st.win.moveTop();
+                st.win.focus();
+                await new Promise((r) => setTimeout(r, 300));
               }
               // 唤醒 HUD 后再截图，便于调试；--no-hud-ping 用于测试热区行为
               if (!process.argv.includes('--no-hud-ping')) {
