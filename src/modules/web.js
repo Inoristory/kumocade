@@ -376,13 +376,16 @@ function launch(platform, options, ctx) {
             if (now) { ctx.logLine('cursor', 'refocus locked'); return; }
             await click();
             ctx.logLine('cursor', 'refocus click again');
-            setTimeout(() => {
-              wc.executeJavaScript('!!document.pointerLockElement', true)
-                .then((v) => ctx.logLine('cursor', 'refocus final locked=' + v))
-                .catch(() => {});
-            }, 250);
           } catch (e) {}
         }, 220);
+        // 不管点了几次，稍后统一看一眼锁到底落在哪个元素上：
+        // 浏览器有时会把锁还给它记住的元素，跟客户端期望的不是同一个
+        setTimeout(() => {
+          wc.executeJavaScript(
+            '(document.pointerLockElement ? document.pointerLockElement.tagName + (document.pointerLockElement.id ? "#" + document.pointerLockElement.id : "") : "none")',
+            true
+          ).then((v) => ctx.logLine('cursor', 'refocus lock target=' + v)).catch(() => {});
+        }, 900);
       } catch (e) {
         ctx.logLine('cursor', 'refocus failed ' + (e && e.message));
       }
