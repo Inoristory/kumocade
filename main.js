@@ -533,7 +533,12 @@ while ($true) {
   elseif ($line.StartsWith('clip ')) {
     $h = [IntPtr]::new([long]$line.Substring(5))
     $r = New-Object KcCursor+RECT
-    if ([KcCursor]::GetWindowRect($h, [ref]$r)) { [KcCursor]::ClipCursor([ref]$r) | Out-Null }
+    if ([KcCursor]::GetWindowRect($h, [ref]$r)) {
+      # 窗口还没完成全屏布局时矩形可能是空的，这时裁剪会把光标锁死在一个点上
+      if (($r.Right - $r.Left) -gt 0 -and ($r.Bottom - $r.Top) -gt 0) {
+        [KcCursor]::ClipCursor([ref]$r) | Out-Null
+      }
+    }
   }
 }
 `;
@@ -626,7 +631,9 @@ function releaseCursorSync() {
 
 function stopCursorProc() {
   const proc = cursorProc;
-  const needRelease = cursorLockedHwnd !== null;
+  // 只要进程还活着就兜底释放一次：它可能存在过、发过 release，但没被真正执行
+  const needRelease = cursorLockedHwnd !== null || !!proc;
+  logLine('cursor', 'stop needRelease=' + needRelease + ' hasProc=' + !!proc + ' locked=' + cursorLockedHwnd);
   cursorProc = null;
   cursorReady = false;
   cursorPending = null;
@@ -931,6 +938,19 @@ function createLauncher() {
               if (ptrArg) {
                 const [mx, my] = ptrArg.slice('--pointer='.length).split(',').map(Number);
                 st.win.webContents.sendInputEvent({ type: 'mouseMove', x: mx, y: my });
+              }
+              // --click=x,y 注入一次真实鼠标左键点击（脚本 click() 不满足指针锁定的手势要求）
+              const clickArg = process.argv.find((a) => a.startsWith('--click='));
+              if (clickArg) {
+                const [cx, cy] = clickArg.slice('--click='.length).split(',').map(Number);
+                st.win.webContents.sendInputEvent({ type: 'mouseMove', x: cx, y: cy });
+                st.win.webContents.sendInputEvent({ type: 'mouseDown', x: cx, y: cy, button: 'left', clickCount: 1 });
+                st.win.webContents.sendInputEvent({ type: 'mouseUp', x: cx, y: cy, button: 'left', clickCount: 1 });
+              }
+              // --shot-js 在截图前跑一段页面脚本，用来触发页面内交互（全屏、指针锁定等）
+              const pageJs = process.argv.find((a) => a.startsWith('--shot-js='));
+              if (pageJs) {
+                await st.win.webContents.executeJavaScript(pageJs.slice('--shot-js='.length)).catch(() => {});
               }
               const ptrWaitArg = process.argv.find((a) => a.startsWith('--pointer-wait='));
               const ptrWait = ptrWaitArg ? (Number(ptrWaitArg.slice('--pointer-wait='.length)) || 900) : 900;
@@ -1323,6 +1343,7 @@ const webCtx = {
   setWinFrameRate,
   clipCursor: clipCursorTo,
   releaseCursor: releaseCursorClip,
+  logLine,
 
   register(record) {
     gameWindows.set(record.win.id, record);
