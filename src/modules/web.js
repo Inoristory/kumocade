@@ -16,6 +16,46 @@
 const path = require('path');
 const { BrowserWindow, session, screen } = require('electron');
 
+// 注入主世界、且在文档创建时就落地的脚本。
+//
+// 一、焦点守卫：exitPointerLock 是异步落地的，手快时 Alt 和 Tab 挨得太近，
+//     窗口可能先失焦，客户端那一刻读到 hasFocus() === false 就会给云端补 Esc。
+//     Alt 按下后的一小段时间窗内把 hasFocus() 稳定成 true，无论客户端什么时候
+//     读，得到的都是「用户自己要退出」。时间窗外交回原生实现。
+// 二、探针：记录客户端注册的焦点 / 锁相关监听器，用来反推它的判断依据。
+const FOCUS_GUARD_SRC = `(function () {
+  window.__guardRan = 1;
+  try {
+    if (window.__kumoProbe) window.__kumoProbe.report('hook-installed @' + document.readyState);
+    else setTimeout(function () {
+      if (window.__kumoProbe) window.__kumoProbe.report('hook-installed-late @' + document.readyState);
+    }, 0);
+  } catch (e) {}
+  try {
+    var origAdd = EventTarget.prototype.addEventListener;
+    EventTarget.prototype.addEventListener = function (type, fn, opts) {
+      if (type === 'blur' || type === 'focus' || type === 'pointerlockchange' || type === 'pointerlockerror' || type === 'visibilitychange') {
+        try {
+          var body = (fn && typeof fn === 'function') ? fn.toString().replace(/\\s+/g, ' ').slice(0, 320) : typeof fn;
+          if (window.__kumoProbe) window.__kumoProbe.report(type + ' >> ' + body);
+        } catch (e) {}
+      }
+      return origAdd.call(this, type, fn, opts);
+    };
+  } catch (e) {}
+
+  var until = 0;
+  window.addEventListener('keydown', function (e) {
+    if (e.key === 'Alt' && !e.repeat) until = Date.now() + 1500;
+  }, true);
+
+  var orig = Document.prototype.hasFocus;
+  Document.prototype.hasFocus = function () {
+    if (Date.now() < until) return true;
+    return orig.call(this);
+  };
+})();`;
+
 function launch(platform, options, ctx) {
   const settings = ctx.settings();
   const existing = ctx.instancesOf(platform.id);
@@ -90,6 +130,11 @@ function launch(platform, options, ctx) {
   const wc = win.webContents;
   ctx.applyWebRTC(wc);
   ctx.attachKeyboardShield(wc, win);
+
+  // 主世界脚本必须早于页面内联脚本，否则客户端已经把 hasFocus 取成引用，
+  // 补丁就落空了。preload 里的 webFrame.executeJavaScript 实测排在它们之后
+  // （连页面注册的监听器都抓不到），所以改走调试协议，在文档创建时注入。
+  // 注册动作放到下面的 guardReady，加载导航前先等它完成。
 
   // 页面自己请求 HTML 全屏时改成窗口全屏，否则 HUD 会被浏览器全屏盖住
   let lastFsForceAt = 0;
@@ -270,6 +315,10 @@ function launch(platform, options, ctx) {
     ctx.logLine('cursor', 'focus-guard=' + (ok ? 'installed' : 'failed'));
   });
 
+  wc.ipc.on('cp:probe', (event, msg) => {
+    ctx.logLine('probe', String(msg));
+  });
+
   win.on('leave-full-screen', () => {
     fsAnimating = false;
     ctx.releaseCursor();
@@ -314,8 +363,32 @@ function launch(platform, options, ctx) {
 
   ctx.register(record);
 
-  win.loadURL(platform.url).catch((err) => {
-    sendStatus({ state: 'error', code: -1, desc: String(err && err.message || err), url: platform.url });
+  // 注入脚本必须早于页面内联脚本，又必须先注册完再导航。
+  // 但调试命令要有渲染进程在才响应，窗口刚建好时它还睡着，
+  // 所以先拿 about:blank 把它叫醒，注册完再load真正的地址。
+  const guardReady = (async () => {
+    try {
+      await new Promise((resolve) => {
+        let done = false;
+        const fin = () => { if (!done) { done = true; resolve(); } };
+        wc.once('did-finish-load', fin);
+        win.loadURL('about:blank').catch(fin);
+        setTimeout(fin, 2500);
+      });
+      const dbg = wc.debugger;
+      dbg.attach('1.3');
+      await dbg.sendCommand('Page.enable');
+      await dbg.sendCommand('Page.addScriptToEvaluateOnNewDocument', { source: FOCUS_GUARD_SRC });
+      ctx.logLine('cursor', 'focus-guard=armed');
+    } catch (e) {
+      ctx.logLine('cursor', 'focus-guard=arm failed ' + (e && e.message));
+    }
+  })();
+
+  guardReady.then(() => {
+    win.loadURL(platform.url).catch((err) => {
+      sendStatus({ state: 'error', code: -1, desc: String(err && err.message || err), url: platform.url });
+    });
   });
 
   ctx.hideLauncher();
