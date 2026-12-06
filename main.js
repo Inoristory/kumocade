@@ -958,6 +958,33 @@ function createLauncher() {
                 st.win.webContents.sendInputEvent({ type: 'mouseDown', x: cx, y: cy, button: 'left', clickCount: 1 });
                 st.win.webContents.sendInputEvent({ type: 'mouseUp', x: cx, y: cy, button: 'left', clickCount: 1 });
               }
+              // --cdp-click=x,y 或 --cdp-click=<元素id>：通过调试协议注入一次真实点击。
+              // sendInputEvent 的脚本点击不满足指针锁定的手势要求，CDP 的输入算可信事件。
+              const cdpArg = process.argv.find((a) => a.startsWith('--cdp-click='));
+              if (cdpArg) {
+                const spec = cdpArg.slice('--cdp-click='.length);
+                let point = null;
+                if (spec.includes(',')) {
+                  const [cx, cy] = spec.split(',').map(Number);
+                  if (Number.isFinite(cx) && Number.isFinite(cy)) point = { x: cx, y: cy };
+                } else {
+                  // 按元素 id 取中心点，省得手算坐标偏掉
+                  point = await st.win.webContents.executeJavaScript(
+                    `(() => { const b = document.getElementById(${JSON.stringify(spec)}); if (!b) return null; const r = b.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`
+                  ).catch(() => null);
+                }
+                if (point) {
+                  const dbg = st.win.webContents.debugger;
+                  try {
+                    if (!dbg.isAttached()) dbg.attach('1.3');
+                    await dbg.sendCommand('Input.dispatchMouseEvent', { type: 'mousePressed', x: point.x, y: point.y, button: 'left', clickCount: 1 });
+                    await dbg.sendCommand('Input.dispatchMouseEvent', { type: 'mouseReleased', x: point.x, y: point.y, button: 'left', clickCount: 1 });
+                    if (dbg.isAttached()) dbg.detach();
+                  } catch (e) {
+                    try { if (dbg.isAttached()) dbg.detach(); } catch (err) {}
+                  }
+                }
+              }
               // --shot-js 在截图前跑一段页面脚本，用来触发页面内交互（全屏、指针锁定等）
               const pageJs = process.argv.find((a) => a.startsWith('--shot-js='));
               if (pageJs) {
@@ -966,6 +993,15 @@ function createLauncher() {
               const ptrWaitArg = process.argv.find((a) => a.startsWith('--pointer-wait='));
               const ptrWait = ptrWaitArg ? (Number(ptrWaitArg.slice('--pointer-wait='.length)) || 900) : 900;
               await new Promise((r) => setTimeout(r, ptrWait));
+
+              // --blur-test 开一个临时窗口抢焦点，模拟 Alt+Tab 造成的失焦
+              if (process.argv.includes('--blur-test')) {
+                const other = new BrowserWindow({ width: 260, height: 140, show: true, alwaysOnTop: true });
+                other.loadURL('about:blank').catch(() => {});
+                await new Promise((r) => setTimeout(r, 1600));
+                other.close();
+                await new Promise((r) => setTimeout(r, 600));
+              }
               const img = await st.win.webContents.capturePage();
               fs.writeFileSync(out, img.toPNG());
             }
