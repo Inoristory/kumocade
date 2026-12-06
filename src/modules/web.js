@@ -192,14 +192,18 @@ function launch(platform, options, ctx) {
     return true;
   }
 
+  // 平台游玩时会用 Pointer Lock 自己接管鼠标，那时 Chromium 已经在管剪裁，
+  // 我们再插手只会打架；只有它放开了（打开菜单、切到设置页），才由我们补位。
+  let pointerLocked = false;
+
   win.on('focus', () => {
     if (settings.muteInactive) {
       wc.setAudioMuted(false);
       wc.send('cp:muted', false);
     }
     ctx.setWinFrameRate(win, true);
-    // 全屏窗口重新拿回焦点时，把鼠标重新锁回画面内
-    if (win.isFullScreen()) ctx.clipCursor(win);
+    // 全屏窗口重新拿回焦点时，把鼠标重新锁回画面内；游玩中则让位给 Pointer Lock
+    if (win.isFullScreen() && !pointerLocked) ctx.clipCursor(win);
     ctx.updateTrayMenu();
     ctx.notifyRunningChanged();
 
@@ -245,8 +249,21 @@ function launch(platform, options, ctx) {
     // 等全屏动画走完、窗口尺寸定下来再裁剪，否则锁到的是动画中的矩形
     setTimeout(() => {
       if (win.isDestroyed() || !win.isFullScreen() || !win.isFocused()) return;
+      if (pointerLocked) return;
       ctx.clipCursor(win);
-    }, 320);
+    }, 500);
+  });
+
+  // 页面里 Pointer Lock 的开关会通过 preload 报上来：
+  // 有锁 = 正在游玩，一律让路；无锁 = 停在菜单，才把光标框进窗口
+  wc.ipc.on('cp:pointer-lock', (event, locked, failed) => {
+    pointerLocked = !!locked;
+    ctx.logLine('cursor', 'pointer-lock=' + pointerLocked + (failed ? ' (request failed)' : ''));
+    if (pointerLocked) {
+      ctx.releaseCursor();
+    } else if (!win.isDestroyed() && win.isFullScreen() && win.isFocused()) {
+      ctx.clipCursor(win);
+    }
   });
 
   win.on('leave-full-screen', () => {
