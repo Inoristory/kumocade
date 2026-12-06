@@ -264,7 +264,8 @@ function launch(platform, options, ctx) {
   // 并不限制光标的物理位置：多屏下指针照样能滑到副屏，一按就丢焦点。
   // 所以不管锁没锁，只要全屏且聚焦就得把光标框在窗口里。
   let pointerLocked = false;
-
+  // 用户是按 Alt 走的（可能马上切回来），切回来时要补一次指针锁定
+  let refocusPending = false;
   win.on('focus', () => {
     if (settings.muteInactive) {
       wc.setAudioMuted(false);
@@ -336,6 +337,23 @@ function launch(platform, options, ctx) {
     }
   });
 
+  // Alt 切走再切回来，指针锁定已经没了。客户端没监听 pointerlockchange，
+  // 不知道自己该重新锁，画面上的鼠标事件它一概不认（点 UI 图标能用，
+  // 因为那是普通 DOM 点击，而点击 UI 又会顺手触发它自己的重锁）。
+  // requestPointerLock 要用户手势，所以切回来时由主进程带着手势补一次。
+  win.on('focus', () => {
+    if (!refocusPending) return;
+    refocusPending = false;
+    setTimeout(() => {
+      if (win.isDestroyed() || !win.isFocused()) return;
+      wc.executeJavaScript(
+        '(function(){ if (document.pointerLockElement) return; var el = document.body || document.documentElement; if (el) { try { el.requestPointerLock(); } catch (e) {} } })()',
+        true
+      ).then(() => ctx.logLine('cursor', 'refocus relock'))
+        .catch(() => ctx.logLine('cursor', 'refocus failed'));
+    }, 250);
+  });
+
   wc.ipc.on('cp:focus-guard', (event, ok) => {
     ctx.logLine('cursor', 'focus-guard=' + (ok ? 'installed' : 'failed'));
   });
@@ -345,6 +363,7 @@ function launch(platform, options, ctx) {
   // 等真正切走时由 win.on('blur') 释放。
   wc.ipc.on('cp:alt-lock', () => {
     if (win.isDestroyed() || !win.isFullScreen()) return;
+    refocusPending = true;
     ctx.logLine('cursor', 'alt-lock clip');
     ctx.clipCursor(win);
   });
