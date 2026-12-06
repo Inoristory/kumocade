@@ -887,16 +887,24 @@ function bindEvents() {
     });
   }
 
-  // 标题栏一键黑白切换（点了就是手动定死，不再跟时间走）
+  // 标题栏一键切换主题：按时间 → 亮色 → 暗色 → 按时间。
+  // 只做亮暗两态的话，随手点一下就把它从"按时间"覆盖成固定值，
+  // 之后无论几点都不再变，看起来就像自动切换坏了。
+  const THEME_CYCLE = ['time', 'light', 'dark'];
   const themeBtn = $('#theme-toggle');
   if (themeBtn) {
     themeBtn.addEventListener('click', async () => {
-      const next = resolveTheme(themeMode) === 'dark' ? 'light' : 'dark';
+      const cur = THEME_CYCLE.includes(themeMode) ? themeMode : 'time';
+      const next = THEME_CYCLE[(THEME_CYCLE.indexOf(cur) + 1) % THEME_CYCLE.length];
       applyTheme(next);
       await api.setSettings({ theme: next });
       state.settings.theme = next;
       if (themeSel) themeSel.value = next;
-      toast(next === 'dark' ? '已切到黑夜模式（手动）' : '已切回亮色（手动）');
+      toast(
+        next === 'time' ? '已恢复按时间自动（6:00–18:00 亮色）'
+          : next === 'dark' ? '已固定为黑夜模式'
+            : '已固定为亮色'
+      );
     });
   }
 
