@@ -261,12 +261,18 @@ function launch(platform, options, ctx) {
   // 锁上这一侧要强制重发（force）：Chromium 在锁定瞬间会清一次裁剪，
   // 而窗口矩形没变，走普通去重会以为已经锁好，实际早被清空。
   wc.ipc.on('cp:pointer-lock', (event, locked, failed) => {
+    const was = pointerLocked;
     pointerLocked = !!locked;
     ctx.logLine('cursor', 'pointer-lock=' + pointerLocked + (failed ? ' (request failed)' : ''));
     if (pointerLocked && !win.isDestroyed() && win.isFullScreen() && win.isFocused()) {
       ctx.clipCursor(win, true);
     } else {
       ctx.releaseCursor();
+      // 从锁定回到自由（打开菜单、暂停、切场景）时把光标送回画面正中。
+      // 锁定时光标是隐藏的，物理位置一直停在上一次落点，直接放出来会出现在画面某个角落，
+      // 跟原生游戏的手感差很远。先 release 再 center，顺序不能倒：
+      // 裁剪还在的话光标会被框在旧矩形里，居中指令落不到想要的位置。
+      if (was && !pointerLocked && !win.isDestroyed() && win.isFocused()) ctx.centerCursor(win);
     }
   });
 

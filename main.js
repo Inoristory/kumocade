@@ -522,6 +522,7 @@ public static class KcCursor {
     [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT rect);
     [DllImport("user32.dll")] public static extern bool ClipCursor(ref RECT rect);
     [DllImport("user32.dll")] public static extern bool ClipCursor(IntPtr zero);
+    [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
 }
 '@
 [Console]::Out.WriteLine('ready')
@@ -530,6 +531,15 @@ while ($true) {
   if ($null -eq $line) { [KcCursor]::ClipCursor([IntPtr]::Zero) | Out-Null; break }
   $line = $line.Trim()
   if ($line -eq 'release') { [KcCursor]::ClipCursor([IntPtr]::Zero) | Out-Null }
+  elseif ($line.StartsWith('center ')) {
+    $h = [IntPtr]::new([long]$line.Substring(7))
+    $r = New-Object KcCursor+RECT
+    if ([KcCursor]::GetWindowRect($h, [ref]$r)) {
+      $cx = [int](($r.Left + $r.Right) / 2)
+      $cy = [int](($r.Top + $r.Bottom) / 2)
+      [KcCursor]::SetCursorPos($cx, $cy) | Out-Null
+    }
+  }
   elseif ($line.StartsWith('clip ')) {
     $h = [IntPtr]::new([long]$line.Substring(5))
     $r = New-Object KcCursor+RECT
@@ -614,8 +624,20 @@ function clipCursorTo(win, force) {
   }
 }
 
-function releaseCursorClip() {
-  if (process.platform !== 'win32') return;
+// 唤出光标时把它送回窗口正中，而不是留在锁定期间最后停下的位置。
+// 原生游戏端换出鼠标都是这个手感：准星在画面中心，光标也从中心出来。
+function centerCursor(win) {
+  if (process.platform !== 'win32' || !win || win.isDestroyed()) return;
+  try {
+    const h = hwndOf(win);
+    logLine('cursor', 'center ' + h);
+    sendCursor('center ' + h);
+  } catch (e) {
+    logLine('cursor', 'center 失败: ' + e.message);
+  }
+}
+
+function releaseCursorClip() {  if (process.platform !== 'win32') return;
   if (cursorLockedHwnd === null) return;
   cursorLockedHwnd = null;
   // 进程已经没了但剪裁还挂着（比如它自己崩了），只能当场补一刀
@@ -1392,6 +1414,7 @@ const webCtx = {
   setWinFrameRate,
   clipCursor: clipCursorTo,
   releaseCursor: releaseCursorClip,
+  centerCursor,
   logLine,
 
   register(record) {
