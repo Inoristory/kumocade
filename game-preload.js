@@ -81,7 +81,10 @@ const VOLUME_HOOK = `(function () {
               nativeConnect.call(ctx.__cpGain, dest);
             }
             var rest = Array.prototype.slice.call(arguments, 1);
-            return nativeConnect.apply(this, [ctx.__cpGain].concat(rest));
+            nativeConnect.apply(this, [ctx.__cpGain].concat(rest));
+            // 规范规定 connect 返回目标节点，页面常写 node.connect(a).connect(b)，
+            // 这里必须把原始目标还回去，不能返回我们插在中间的 GainNode。
+            return dest;
           }
         } catch (e) {}
         return nativeConnect.apply(this, arguments);

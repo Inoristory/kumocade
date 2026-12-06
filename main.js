@@ -1662,7 +1662,9 @@ ipcMain.handle('cp:cache:clear', async () => {
 
 ipcMain.handle('cp:settings:set', (e, patch) => {
   const next = Object.assign({}, config.settings, patch || {});
-  config.settings = Object.assign({}, DEFAULT_SETTINGS, next);
+  // 走一遍归一化：渲染进程传来的值不可信，maxInstances 超范围、
+  // performanceMode 写错字符串这类脏数据必须在落盘前就修正。
+  config.settings = normalizeSettings(next);
   saveConfig();
 
   // 网络策略变更要立即作用到已开的 session，不然要等下次启动才生效
