@@ -996,13 +996,10 @@ function createLauncher() {
               const ptrWait = ptrWaitArg ? (Number(ptrWaitArg.slice('--pointer-wait='.length)) || 900) : 900;
               await new Promise((r) => setTimeout(r, ptrWait));
 
-              // --blur-test 开一个临时窗口抢焦点，模拟 Alt+Tab 造成的失焦
+              // --blur-test 强制主窗口失焦，模拟 Alt+Tab 造成的切走
               if (process.argv.includes('--blur-test')) {
-                const other = new BrowserWindow({ width: 260, height: 140, show: true, alwaysOnTop: true });
-                other.loadURL('about:blank').catch(() => {});
-                await new Promise((r) => setTimeout(r, 1600));
-                other.close();
-                await new Promise((r) => setTimeout(r, 600));
+                st.win.blur();
+                await new Promise((r) => setTimeout(r, 900));
               }
               const img = await st.win.webContents.capturePage();
               fs.writeFileSync(out, img.toPNG());

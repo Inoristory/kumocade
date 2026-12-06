@@ -25,18 +25,39 @@ const { BrowserWindow, session, screen } = require('electron');
 // 二、探针：记录客户端注册的焦点 / 锁相关监听器，用来反推它的判断依据。
 const FOCUS_GUARD_SRC = `(function () {
   window.__guardRan = 1;
-  try {
-    if (window.__kumoProbe) window.__kumoProbe.report('hook-installed @' + document.readyState);
-    else setTimeout(function () {
-      if (window.__kumoProbe) window.__kumoProbe.report('hook-installed-late @' + document.readyState);
-    }, 0);
-  } catch (e) {}
+  var until = 0;
+
+  window.addEventListener('keydown', function (e) {
+    if (e.key === 'Alt' && !e.repeat) until = Date.now() + 1500;
+  }, true);
+
+  var origHasFocus = Document.prototype.hasFocus;
+  Document.prototype.hasFocus = function () {
+    if (Date.now() < until) return true;
+    return origHasFocus.call(this);
+  };
+
   try {
     var origAdd = EventTarget.prototype.addEventListener;
     EventTarget.prototype.addEventListener = function (type, fn, opts) {
-      if (type === 'blur' || type === 'focus' || type === 'pointerlockchange' || type === 'pointerlockerror' || type === 'visibilitychange') {
+      // 客户端并不监听 pointerlockchange，它靠 blur 判断「用户切走了」，
+      // 然后给云端补一个 Esc。我们在 Alt 之后自己退锁它是不知道的，
+      // 所以这段时间里把 blur 吞掉，让它以为窗口一直有焦点。
+      // 隔离世界里的 preload 和主进程的窗口事件不经过这层，不受影响。
+      if (type === 'blur' && typeof fn === 'function') {
+        var wrapped = function (ev) {
+          if (Date.now() < until) {
+            window.__blurSwallowed = (window.__blurSwallowed || 0) + 1;
+            try { if (window.__kumoProbe) window.__kumoProbe.report('blur swallowed #' + window.__blurSwallowed); } catch (e) {}
+            return;
+          }
+          return fn.call(this, ev);
+        };
+        return origAdd.call(this, type, wrapped, opts);
+      }
+      if (type === 'pointerlockchange' || type === 'pointerlockerror' || type === 'visibilitychange' || type === 'focus') {
         try {
-          var body = (fn && typeof fn === 'function') ? fn.toString().replace(/\\s+/g, ' ').slice(0, 320) : typeof fn;
+          var body = (typeof fn === 'function') ? fn.toString().replace(/\\s+/g, ' ').slice(0, 320) : typeof fn;
           if (window.__kumoProbe) window.__kumoProbe.report(type + ' >> ' + body);
         } catch (e) {}
       }
@@ -44,16 +65,9 @@ const FOCUS_GUARD_SRC = `(function () {
     };
   } catch (e) {}
 
-  var until = 0;
-  window.addEventListener('keydown', function (e) {
-    if (e.key === 'Alt' && !e.repeat) until = Date.now() + 1500;
-  }, true);
-
-  var orig = Document.prototype.hasFocus;
-  Document.prototype.hasFocus = function () {
-    if (Date.now() < until) return true;
-    return orig.call(this);
-  };
+  try {
+    if (window.__kumoProbe) window.__kumoProbe.report('hook-installed @' + document.readyState);
+  } catch (e) {}
 })();`;
 
 function launch(platform, options, ctx) {
