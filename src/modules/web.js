@@ -16,69 +16,6 @@
 const path = require('path');
 const { BrowserWindow, session, screen } = require('electron');
 
-// 注入主世界、且在文档创建时就落地的脚本。
-//
-// 一、焦点守卫：exitPointerLock 是异步落地的，手快时 Alt 和 Tab 挨得太近，
-//     窗口可能先失焦，客户端那一刻读到 hasFocus() === false 就会给云端补 Esc。
-//     Alt 按下后的一小段时间窗内把 hasFocus() 稳定成 true，无论客户端什么时候
-//     读，得到的都是「用户自己要退出」。时间窗外交回原生实现。
-// 二、探针：记录客户端注册的焦点 / 锁相关监听器，用来反推它的判断依据。
-const FOCUS_GUARD_SRC = `(function () {
-  window.__guardRan = 1;
-  var until = 0;
-
-  window.addEventListener('keydown', function (e) {
-    if (e.key === 'Alt' && !e.repeat) until = Date.now() + 1500;
-  }, true);
-
-  var origHasFocus = Document.prototype.hasFocus;
-  Document.prototype.hasFocus = function () {
-    if (Date.now() < until) return true;
-    return origHasFocus.call(this);
-  };
-
-  try {
-    var origAdd = EventTarget.prototype.addEventListener;
-    EventTarget.prototype.addEventListener = function (type, fn, opts) {
-      // 客户端并不监听 pointerlockchange，它靠 blur 判断「用户切走了」，
-      // 然后给云端补一个 Esc。我们在 Alt 之后自己退锁它是不知道的，
-      // 所以这段时间里把 blur 吞掉，让它以为窗口一直有焦点。
-      // 隔离世界里的 preload 和主进程的窗口事件不经过这层，不受影响。
-      if (type === 'blur' && typeof fn === 'function') {
-        var wrapped = function (ev) {
-          if (Date.now() < until) {
-            window.__blurSwallowed = (window.__blurSwallowed || 0) + 1;
-            try { if (window.__kumoProbe) window.__kumoProbe.report('blur swallowed #' + window.__blurSwallowed); } catch (e) {}
-            // 只吞 blur 会让客户端一直停在「还在游玩中」，输入通道还按指针锁定
-            // 那一套走，普通鼠标点击它不认，得等它自己超时兜回来。
-            // 补一个 focus 进去，把它的输入状态就地复位。
-            setTimeout(function () {
-              try {
-                if (window.__kumoProbe) window.__kumoProbe.report('fake focus dispatched');
-                window.dispatchEvent(new Event('focus'));
-              } catch (e) {}
-            }, 80);
-            return;
-          }
-          return fn.call(this, ev);
-        };
-        return origAdd.call(this, type, wrapped, opts);
-      }
-      if (type === 'pointerlockchange' || type === 'pointerlockerror' || type === 'visibilitychange' || type === 'focus') {
-        try {
-          var body = (typeof fn === 'function') ? fn.toString().replace(/\\s+/g, ' ').slice(0, 320) : typeof fn;
-          if (window.__kumoProbe) window.__kumoProbe.report(type + ' >> ' + body);
-        } catch (e) {}
-      }
-      return origAdd.call(this, type, fn, opts);
-    };
-  } catch (e) {}
-
-  try {
-    if (window.__kumoProbe) window.__kumoProbe.report('hook-installed @' + document.readyState);
-  } catch (e) {}
-})();`;
-
 function launch(platform, options, ctx) {
   const settings = ctx.settings();
   const existing = ctx.instancesOf(platform.id);
@@ -153,11 +90,6 @@ function launch(platform, options, ctx) {
   const wc = win.webContents;
   ctx.applyWebRTC(wc);
   ctx.attachKeyboardShield(wc, win);
-
-  // 主世界脚本必须早于页面内联脚本，否则客户端已经把 hasFocus 取成引用，
-  // 补丁就落空了。preload 里的 webFrame.executeJavaScript 实测排在它们之后
-  // （连页面注册的监听器都抓不到），所以改走调试协议，在文档创建时注入。
-  // 注册动作放到下面的 guardReady，加载导航前先等它完成。
 
   // 页面自己请求 HTML 全屏时改成窗口全屏，否则 HUD 会被浏览器全屏盖住
   let lastFsForceAt = 0;
@@ -260,19 +192,17 @@ function launch(platform, options, ctx) {
     return true;
   }
 
-  // 平台游玩时会用 Pointer Lock 接管鼠标，但它只捕获事件、隐藏光标，
-  // 并不限制光标的物理位置：多屏下指针照样能滑到副屏，一按就丢焦点。
-  // 所以不管锁没锁，只要全屏且聚焦就得把光标框在窗口里。
+  // 平台游玩时会用 Pointer Lock 自己接管鼠标，那时 Chromium 已经在管剪裁，
+  // 我们再插手只会打架；只有它放开了（打开菜单、切到设置页），才由我们补位。
   let pointerLocked = false;
-  // 用户是按 Alt 走的（可能马上切回来），切回来时要补一次指针锁定
-  let refocusPending = false;
+
   win.on('focus', () => {
     if (settings.muteInactive) {
       wc.setAudioMuted(false);
       wc.send('cp:muted', false);
     }
     ctx.setWinFrameRate(win, true);
-    // 全屏窗口重新拿回焦点时，把鼠标锁回画面内
+    // 全屏窗口重新拿回焦点时，把鼠标重新锁回画面内；游玩中则让位给 Pointer Lock
     if (win.isFullScreen()) ctx.clipCursor(win);
     ctx.updateTrayMenu();
     ctx.notifyRunningChanged();
@@ -287,9 +217,6 @@ function launch(platform, options, ctx) {
   win.on('blur', () => {
     // 失焦立刻放开光标，别把鼠标锁在一个后台窗口上
     ctx.releaseCursor();
-    // 全屏游玩时失焦，不管怎么走的（Alt+Tab、点别的窗口），
-    // 切回来都要补一次锁定：客户端不会自己重锁。
-    if (win.isFullScreen()) refocusPending = true;
     if (settings.muteInactive) {
       wc.setAudioMuted(true);
       wc.send('cp:muted', true);
@@ -327,7 +254,9 @@ function launch(platform, options, ctx) {
   });
 
   // 页面里 Pointer Lock 的开关会通过 preload 报上来。
-  // 不管锁没锁，只要全屏且聚焦就把光标框在窗口内，原因见上面的注释。
+  // 不管锁没锁，只要全屏且聚焦就把光标框在窗口内：
+  // Pointer Lock 只捕获事件、隐藏光标，并不限制光标的物理位置，
+  // 多屏下指针照样能滑到副屏，一按就丢焦点。
   // 这里要强制重发：Chromium 在锁定 / 解锁的瞬间会把裁剪清掉，
   // 而窗口没变，走普通去重会以为已经锁好了，实际早被清空。
   wc.ipc.on('cp:pointer-lock', (event, locked, failed) => {
@@ -338,76 +267,6 @@ function launch(platform, options, ctx) {
     } else {
       ctx.releaseCursor();
     }
-  });
-
-  // Alt 切走再切回来，指针锁定已经没了。客户端没监听 pointerlockchange，
-  // 不知道自己该重新锁，画面上的鼠标事件它一概不认（点 UI 图标能用，
-  // 因为那是普通 DOM 点击，而点击 UI 又会顺手触发它自己的重锁）。
-  // requestPointerLock 要用户手势，所以切回来时由主进程带着手势补一次。
-  win.on('focus', () => {
-    if (!refocusPending) return;
-    refocusPending = false;
-    setTimeout(async () => {
-      if (win.isDestroyed() || !win.isFocused()) return;
-      // 不能我们自己 requestPointerLock：客户端没监听 pointerlockchange，
-      // 只有它自己发起锁定时才会把输入切到游玩模式。我们硬锁的结果是
-      // 光标消失了、输入通道还关着，点什么都转发不出去。
-      // 所以在画面正中补一次真实点击，让它走自己那套「点一下重新锁定」。
-      try {
-        const st = await wc.executeJavaScript(
-          '({ locked: !!document.pointerLockElement, w: document.documentElement.clientWidth, h: document.documentElement.clientHeight })',
-          true
-        );
-        if (st && st.locked) { ctx.logLine('cursor', 'refocus already locked'); return; }
-        const cx = Math.round((st && st.w || 1280) / 2);
-        const cy = Math.round((st && st.h || 720) / 2);
-        const dbg = wc.debugger;
-        if (!dbg.isAttached()) dbg.attach('1.3');
-        const click = async () => {
-          await dbg.sendCommand('Input.dispatchMouseEvent', { type: 'mousePressed', x: cx, y: cy, button: 'left', clickCount: 1 });
-          await dbg.sendCommand('Input.dispatchMouseEvent', { type: 'mouseReleased', x: cx, y: cy, button: 'left', clickCount: 1 });
-        };
-        await click();
-        ctx.logLine('cursor', 'refocus click ' + cx + ',' + cy);
-        // 有的客户端第一次点击只用来把窗口拉起来，200ms 后没锁上就再补一次
-        setTimeout(async () => {
-          try {
-            const now = await wc.executeJavaScript('!!document.pointerLockElement', true);
-            if (now) { ctx.logLine('cursor', 'refocus locked'); return; }
-            await click();
-            ctx.logLine('cursor', 'refocus click again');
-          } catch (e) {}
-        }, 220);
-        // 不管点了几次，稍后统一看一眼锁到底落在哪个元素上：
-        // 浏览器有时会把锁还给它记住的元素，跟客户端期望的不是同一个
-        setTimeout(() => {
-          wc.executeJavaScript(
-            '(document.pointerLockElement ? document.pointerLockElement.tagName + (document.pointerLockElement.id ? "#" + document.pointerLockElement.id : "") : "none")',
-            true
-          ).then((v) => ctx.logLine('cursor', 'refocus lock target=' + v)).catch(() => {});
-        }, 900);
-      } catch (e) {
-        ctx.logLine('cursor', 'refocus failed ' + (e && e.message));
-      }
-    }, 120);
-  });
-
-  wc.ipc.on('cp:focus-guard', (event, ok) => {
-    ctx.logLine('cursor', 'focus-guard=' + (ok ? 'installed' : 'failed'));
-  });
-
-  // Alt 按下、指针锁定刚放掉的那一小段空窗里，指针是自由的，
-  // 不失焦也不会自己回到窗口内，很容易溜到副屏。这里立刻把范围框住，
-  // 等真正切走时由 win.on('blur') 释放。
-  wc.ipc.on('cp:alt-lock', () => {
-    if (win.isDestroyed() || !win.isFullScreen()) return;
-    refocusPending = true;
-    ctx.logLine('cursor', 'alt-lock clip');
-    ctx.clipCursor(win);
-  });
-
-  wc.ipc.on('cp:probe', (event, msg) => {
-    ctx.logLine('probe', String(msg));
   });
 
   win.on('leave-full-screen', () => {
@@ -454,32 +313,8 @@ function launch(platform, options, ctx) {
 
   ctx.register(record);
 
-  // 注入脚本必须早于页面内联脚本，又必须先注册完再导航。
-  // 但调试命令要有渲染进程在才响应，窗口刚建好时它还睡着，
-  // 所以先拿 about:blank 把它叫醒，注册完再load真正的地址。
-  const guardReady = (async () => {
-    try {
-      await new Promise((resolve) => {
-        let done = false;
-        const fin = () => { if (!done) { done = true; resolve(); } };
-        wc.once('did-finish-load', fin);
-        win.loadURL('about:blank').catch(fin);
-        setTimeout(fin, 2500);
-      });
-      const dbg = wc.debugger;
-      dbg.attach('1.3');
-      await dbg.sendCommand('Page.enable');
-      await dbg.sendCommand('Page.addScriptToEvaluateOnNewDocument', { source: FOCUS_GUARD_SRC });
-      ctx.logLine('cursor', 'focus-guard=armed');
-    } catch (e) {
-      ctx.logLine('cursor', 'focus-guard=arm failed ' + (e && e.message));
-    }
-  })();
-
-  guardReady.then(() => {
-    win.loadURL(platform.url).catch((err) => {
-      sendStatus({ state: 'error', code: -1, desc: String(err && err.message || err), url: platform.url });
-    });
+  win.loadURL(platform.url).catch((err) => {
+    sendStatus({ state: 'error', code: -1, desc: String(err && err.message || err), url: platform.url });
   });
 
   ctx.hideLauncher();
