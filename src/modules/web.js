@@ -49,6 +49,15 @@ const FOCUS_GUARD_SRC = `(function () {
           if (Date.now() < until) {
             window.__blurSwallowed = (window.__blurSwallowed || 0) + 1;
             try { if (window.__kumoProbe) window.__kumoProbe.report('blur swallowed #' + window.__blurSwallowed); } catch (e) {}
+            // 只吞 blur 会让客户端一直停在「还在游玩中」，输入通道还按指针锁定
+            // 那一套走，普通鼠标点击它不认，得等它自己超时兜回来。
+            // 补一个 focus 进去，把它的输入状态就地复位。
+            setTimeout(function () {
+              try {
+                if (window.__kumoProbe) window.__kumoProbe.report('fake focus dispatched');
+                window.dispatchEvent(new Event('focus'));
+              } catch (e) {}
+            }, 80);
             return;
           }
           return fn.call(this, ev);
